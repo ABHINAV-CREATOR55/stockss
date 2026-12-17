@@ -1,0 +1,870 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>StockFlow — Sales, Production &amp; Launch Inventory Manager</title>
+  <link rel="stylesheet" href="/styles.css" />
+</head>
+<body class="min-h-screen flex flex-col">
+
+  <!-- Top Navigation Bar -->
+  <header class="bg-white border-b border-slate-200 sticky top-0 z-30">
+    <div class="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 min-h-16 py-2 flex flex-wrap items-center justify-between gap-2">
+      <div class="flex items-center gap-2.5 min-w-0">
+        <button id="backBtn" type="button" disabled class="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-slate-200 bg-white text-slate-700 hover:bg-slate-100 disabled:opacity-40 disabled:cursor-not-allowed text-xs sm:text-sm font-medium transition shrink-0" title="Go back to previous tab">
+          <i data-lucide="arrow-left" class="w-4 h-4"></i>
+          <span class="hidden sm:inline">Back</span>
+        </button>
+        <div class="w-9 h-9 rounded-xl bg-indigo-600 text-white flex items-center justify-center shrink-0 shadow-sm">
+          <i data-lucide="boxes" class="w-5 h-5"></i>
+        </div>
+        <div class="min-w-0">
+          <h1 class="text-base sm:text-lg font-bold text-slate-900 truncate">StockFlow</h1>
+          <p class="text-xs text-slate-500 hidden sm:block truncate">Inventory, Production, Sales &amp; Launch Tracker</p>
+        </div>
+      </div>
+
+      <div class="flex items-center gap-2 shrink-0 flex-wrap justify-end">
+        <label for="currencySelect" class="sr-only">Currency</label>
+        <select id="currencySelect" class="text-xs sm:text-sm font-medium bg-slate-100 border border-slate-200 rounded-lg px-2.5 py-1.5 text-slate-700 focus:outline-none focus:ring-2 focus:ring-indigo-500">
+          <option value="INR">₹ INR</option>
+          <option value="USD">$ USD</option>
+          <option value="EUR">€ EUR</option>
+        </select>
+        <label for="importXlsxInput" class="cursor-pointer inline-flex items-center gap-1.5 text-xs sm:text-sm font-medium bg-indigo-50 border border-indigo-200 hover:bg-indigo-100 text-indigo-700 px-3 py-1.5 rounded-lg transition" title="Import Excel (.xlsx) workbook">
+          <i data-lucide="file-spreadsheet" class="w-4 h-4"></i>
+          <span class="hidden sm:inline">Import .xlsx</span>
+          <input id="importXlsxInput" type="file" accept=".xlsx,.xls" class="hidden" />
+        </label>
+        <button id="exportCsvBtn" type="button" class="inline-flex items-center gap-1.5 text-xs sm:text-sm font-medium bg-white border border-slate-200 hover:bg-slate-50 text-slate-700 px-3 py-1.5 rounded-lg transition">
+          <i data-lucide="download" class="w-4 h-4"></i>
+          <span class="hidden md:inline">Export CSV</span>
+        </button>
+        <button id="backupJsonBtn" type="button" class="inline-flex items-center gap-1.5 text-xs sm:text-sm font-medium bg-white border border-slate-200 hover:bg-slate-50 text-slate-700 px-3 py-1.5 rounded-lg transition" title="Download full JSON backup">
+          <i data-lucide="shield-check" class="w-4 h-4 text-emerald-600"></i>
+          <span class="hidden lg:inline">Backup</span>
+        </button>
+        <label for="restoreJsonInput" class="cursor-pointer inline-flex items-center gap-1.5 text-xs sm:text-sm font-medium bg-white border border-slate-200 hover:bg-slate-50 text-slate-700 px-3 py-1.5 rounded-lg transition" title="Restore from JSON backup">
+          <i data-lucide="upload" class="w-4 h-4"></i>
+          <span class="hidden lg:inline">Restore</span>
+          <input id="restoreJsonInput" type="file" accept=".json" class="hidden" />
+        </label>
+        <span id="userRoleBadge" class="hidden text-xs font-semibold px-2.5 py-1 rounded-lg bg-indigo-100 text-indigo-800">Owner</span>
+        <button id="logoutBtn" type="button" class="hidden inline-flex items-center gap-1 text-xs font-medium bg-white border border-slate-200 hover:bg-slate-100 text-slate-700 px-2.5 py-1.5 rounded-lg transition">Logout</button>
+        <button id="resetDemoBtn" type="button" class="inline-flex items-center gap-1.5 text-xs sm:text-sm font-medium bg-white border border-slate-200 hover:bg-rose-50 hover:text-rose-700 hover:border-rose-200 text-slate-600 px-3 py-1.5 rounded-lg transition" title="Clear all data">
+          <i data-lucide="trash-2" class="w-4 h-4"></i>
+          <span class="hidden md:inline">Clear All</span>
+        </button>
+      </div>
+    </div>
+
+    <!-- Navigation Tabs -->
+    <div class="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-2.5 border-t border-slate-100 flex items-center gap-1.5 overflow-x-auto">
+      <button type="button" data-tab="overview" class="tab-btn active inline-flex items-center gap-2 px-3.5 py-2 rounded-lg text-sm font-medium transition whitespace-nowrap">
+        <i data-lucide="layout-dashboard" class="w-4 h-4"></i>
+        <span>Overview</span>
+      </button>
+      <button type="button" data-tab="inventory" class="tab-btn text-slate-600 hover:bg-slate-100 inline-flex items-center gap-2 px-3.5 py-2 rounded-lg text-sm font-medium transition whitespace-nowrap">
+        <i data-lucide="package" class="w-4 h-4"></i>
+        <span>Inventory</span>
+        <span id="lowStockNavBadge" class="hidden bg-amber-100 text-amber-800 text-xs font-semibold px-1.5 py-0.5 rounded-full">0</span>
+      </button>
+      <button type="button" data-tab="production" class="tab-btn text-slate-600 hover:bg-slate-100 inline-flex items-center gap-2 px-3.5 py-2 rounded-lg text-sm font-medium transition whitespace-nowrap">
+        <i data-lucide="factory" class="w-4 h-4"></i>
+        <span>Production</span>
+        <span id="activeProdNavBadge" class="hidden bg-indigo-100 text-indigo-800 text-xs font-semibold px-1.5 py-0.5 rounded-full">0</span>
+      </button>
+      <button type="button" data-tab="sales" class="tab-btn text-slate-600 hover:bg-slate-100 inline-flex items-center gap-2 px-3.5 py-2 rounded-lg text-sm font-medium transition whitespace-nowrap">
+        <i data-lucide="shopping-cart" class="w-4 h-4"></i>
+        <span>Sales Orders</span>
+        <span id="pendingSalesNavBadge" class="hidden bg-emerald-100 text-emerald-800 text-xs font-semibold px-1.5 py-0.5 rounded-full">0</span>
+      </button>
+      <button type="button" data-tab="expenses" class="tab-btn text-slate-600 hover:bg-slate-100 inline-flex items-center gap-2 px-3.5 py-2 rounded-lg text-sm font-medium transition whitespace-nowrap">
+        <i data-lucide="bar-chart-3" class="w-4 h-4"></i>
+        <span>Expenses &amp; Ads</span>
+      </button>
+      <button type="button" data-tab="research" class="tab-btn text-slate-600 hover:bg-slate-100 inline-flex items-center gap-2 px-3.5 py-2 rounded-lg text-sm font-medium transition whitespace-nowrap">
+        <i data-lucide="compass" class="w-4 h-4"></i>
+        <span>Product Research</span>
+      </button>
+      <button type="button" data-tab="reports" class="tab-btn text-slate-600 hover:bg-slate-100 inline-flex items-center gap-2 px-3.5 py-2 rounded-lg text-sm font-medium transition whitespace-nowrap">
+        <i data-lucide="pie-chart" class="w-4 h-4"></i>
+        <span>Reports</span>
+      </button>
+    </div>
+  </header>
+
+  <!-- Main Content -->
+  <main class="flex-1 max-w-7xl w-full mx-auto px-4 sm:px-6 lg:px-8 py-6">
+
+    <!-- OVERVIEW TAB -->
+    <section id="tab-overview" class="tab-panel space-y-6">
+      <div class="bg-gradient-to-r from-indigo-600 to-slate-900 rounded-2xl p-5 text-white shadow-sm">
+        <div class="flex flex-col lg:flex-row lg:items-center justify-between gap-4">
+          <div>
+            <h2 class="text-lg font-semibold">Your Business at a Glance</h2>
+            <p class="text-sm text-indigo-100 mt-1">Track supplier purchases, current stock, production runs, sales orders, launch expenses, and ad performance in one place.</p>
+          </div>
+          <div class="flex flex-wrap gap-2 shrink-0">
+            <button type="button" id="quickAddStockBtn" class="inline-flex items-center gap-1.5 bg-white/15 hover:bg-white/25 text-white text-xs sm:text-sm font-medium px-3.5 py-2 rounded-xl transition">
+              <i data-lucide="plus-circle" class="w-4 h-4"></i> Add Item
+            </button>
+            <button type="button" id="quickStartProdBtn" class="inline-flex items-center gap-1.5 bg-white/15 hover:bg-white/25 text-white text-xs sm:text-sm font-medium px-3.5 py-2 rounded-xl transition">
+              <i data-lucide="play-circle" class="w-4 h-4"></i> Production
+            </button>
+            <button type="button" id="quickNewSaleBtn" class="inline-flex items-center gap-1.5 bg-emerald-500 hover:bg-emerald-400 text-slate-950 text-xs sm:text-sm font-semibold px-3.5 py-2 rounded-xl transition">
+              <i data-lucide="receipt" class="w-4 h-4"></i> New Sale
+            </button>
+          </div>
+        </div>
+      </div>
+
+      <!-- KPI Cards -->
+      <div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
+        <div class="bg-white rounded-2xl border border-slate-200 p-5 shadow-sm">
+          <div class="flex items-center justify-between">
+            <span class="text-xs font-semibold uppercase tracking-wider text-slate-500">Current Stock Value</span>
+            <span class="w-8 h-8 rounded-lg bg-indigo-50 text-indigo-600 flex items-center justify-center"><i data-lucide="wallet" class="w-4 h-4"></i></span>
+          </div>
+          <p id="kpiStockValue" class="text-2xl font-bold text-slate-900 mt-2">₹0</p>
+          <p id="kpiStockCount" class="text-xs text-slate-500 mt-1">0 items tracked</p>
+        </div>
+
+        <div class="bg-white rounded-2xl border border-slate-200 p-5 shadow-sm">
+          <div class="flex items-center justify-between">
+            <span class="text-xs font-semibold uppercase tracking-wider text-slate-500">Total Expenses</span>
+            <span class="w-8 h-8 rounded-lg bg-rose-50 text-rose-600 flex items-center justify-center"><i data-lucide="credit-card" class="w-4 h-4"></i></span>
+          </div>
+          <p id="kpiTotalExpenses" class="text-2xl font-bold text-slate-900 mt-2">₹0</p>
+          <p id="kpiExpenseCount" class="text-xs text-slate-500 mt-1">0 expense entries</p>
+        </div>
+
+        <div class="bg-white rounded-2xl border border-slate-200 p-5 shadow-sm">
+          <div class="flex items-center justify-between">
+            <span class="text-xs font-semibold uppercase tracking-wider text-slate-500">Ad Spend / Sales</span>
+            <span class="w-8 h-8 rounded-lg bg-amber-50 text-amber-600 flex items-center justify-center"><i data-lucide="megaphone" class="w-4 h-4"></i></span>
+          </div>
+          <p id="kpiAdSpend" class="text-2xl font-bold text-slate-900 mt-2">₹0</p>
+          <p id="kpiAdSales" class="text-xs text-slate-500 mt-1">₹0 ad sales</p>
+        </div>
+
+        <div class="bg-white rounded-2xl border border-slate-200 p-5 shadow-sm">
+          <div class="flex items-center justify-between">
+            <span class="text-xs font-semibold uppercase tracking-wider text-slate-500">Low Stock Alerts</span>
+            <span class="w-8 h-8 rounded-lg bg-amber-50 text-amber-600 flex items-center justify-center"><i data-lucide="alert-triangle" class="w-4 h-4"></i></span>
+          </div>
+          <p id="kpiLowStock" class="text-2xl font-bold text-slate-900 mt-2">0</p>
+          <p id="kpiSalesOrdersNote" class="text-xs text-slate-500 mt-1">0 fulfilled sales</p>
+        </div>
+      </div>
+
+      <!-- Charts & Alerts Row -->
+      <div class="grid grid-cols-1 lg:grid-cols-3 gap-6">
+        <div class="lg:col-span-2 bg-white rounded-2xl border border-slate-200 p-5 shadow-sm">
+          <div class="flex items-center justify-between mb-4">
+            <div>
+              <h3 class="text-base font-semibold text-slate-900">Stock Value by Product</h3>
+              <p class="text-xs text-slate-500">Current inventory value based on cost per unit</p>
+            </div>
+          </div>
+          <div class="relative h-72">
+            <canvas id="inventoryChart"></canvas>
+          </div>
+        </div>
+
+        <div class="bg-white rounded-2xl border border-slate-200 p-5 shadow-sm flex flex-col">
+          <div class="flex items-center justify-between gap-2 mb-3">
+            <h3 class="text-base font-semibold text-slate-900">Needs Restock</h3>
+            <div class="flex items-center gap-2">
+              <button type="button" id="autoRestockAllBtn" class="hidden text-xs font-semibold bg-amber-500 hover:bg-amber-600 text-slate-950 px-2.5 py-1 rounded-lg transition">Auto-Restock All</button>
+              <button type="button" id="viewAllLowStockBtn" class="text-xs font-medium text-indigo-600 hover:text-indigo-800">View Inventory &rarr;</button>
+            </div>
+          </div>
+          <div id="lowStockList" class="space-y-2.5 flex-1 overflow-y-auto max-h-72"></div>
+        </div>
+      </div>
+
+      <!-- Recent Activity Log -->
+      <div class="bg-white rounded-2xl border border-slate-200 p-5 shadow-sm">
+        <h3 class="text-base font-semibold text-slate-900 mb-3">Recent Stock Movements</h3>
+        <div id="activityList" class="divide-y divide-slate-100"></div>
+      </div>
+    </section>
+
+    <!-- INVENTORY TAB -->
+    <section id="tab-inventory" class="tab-panel hidden space-y-5">
+      <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+        <div>
+          <h2 class="text-xl font-bold text-slate-900">Inventory</h2>
+          <p class="text-sm text-slate-500">Track supplier, purchase date, purchased/sold/returned units, ship type, and current stock.</p>
+        </div>
+        <button type="button" id="openAddItemBtn" class="inline-flex items-center justify-center gap-2 bg-indigo-600 hover:bg-indigo-700 text-white text-sm font-semibold px-4 py-2.5 rounded-xl transition shadow-sm">
+          <i data-lucide="plus" class="w-4 h-4"></i> Add New Item
+        </button>
+      </div>
+
+      <div class="bg-white rounded-2xl border border-slate-200 p-4 shadow-sm flex flex-col sm:flex-row gap-3 items-stretch sm:items-center justify-between">
+        <div class="flex flex-wrap gap-1.5" id="inventoryFilterGroup">
+          <button type="button" data-filter="all" class="inv-filter-btn bg-slate-900 text-white px-3 py-1.5 rounded-lg text-xs font-medium transition">All Items</button>
+          <button type="button" data-filter="raw" class="inv-filter-btn bg-slate-100 text-slate-700 hover:bg-slate-200 px-3 py-1.5 rounded-lg text-xs font-medium transition">Raw Materials</button>
+          <button type="button" data-filter="finished" class="inv-filter-btn bg-slate-100 text-slate-700 hover:bg-slate-200 px-3 py-1.5 rounded-lg text-xs font-medium transition">Finished Goods</button>
+          <button type="button" data-filter="low" class="inv-filter-btn bg-slate-100 text-slate-700 hover:bg-slate-200 px-3 py-1.5 rounded-lg text-xs font-medium transition">Low Stock Only</button>
+        </div>
+        <div class="relative sm:w-64">
+          <i data-lucide="search" class="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2"></i>
+          <input id="inventorySearch" type="text" placeholder="Search product, SKU, supplier..." class="w-full pl-9 pr-3 py-2 text-sm border border-slate-200 rounded-xl focus:outline-none focus:ring-2 focus:ring-indigo-500" />
+        </div>
+      </div>
+
+      <div id="inventoryMobileCards" class="md:hidden space-y-3"></div>
+
+      <div class="hidden md:block bg-white rounded-2xl border border-slate-200 shadow-sm overflow-hidden">
+        <div class="overflow-x-auto">
+          <table class="w-full text-left border-collapse">
+            <thead>
+              <tr class="bg-slate-50 border-b border-slate-200 text-xs font-semibold text-slate-500 uppercase tracking-wider">
+                <th class="py-3.5 px-4">Product / SKU</th>
+                <th class="py-3.5 px-4">Supplier &amp; Date</th>
+                <th class="py-3.5 px-4">Purchased / Sold / Ret.</th>
+                <th class="py-3.5 px-4">Current Stock</th>
+                <th class="py-3.5 px-4">Cost / Unit</th>
+                <th class="py-3.5 px-4">Price</th>
+                <th class="py-3.5 px-4">Stock Value</th>
+                <th class="py-3.5 px-4">Ship Type</th>
+                <th class="py-3.5 px-4">Status</th>
+                <th class="py-3.5 px-4 text-right">Actions</th>
+              </tr>
+            </thead>
+            <tbody id="inventoryTableBody" class="divide-y divide-slate-100 text-sm"></tbody>
+          </table>
+        </div>
+      </div>
+    </section>
+
+    <!-- PRODUCTION TAB -->
+    <section id="tab-production" class="tab-panel hidden space-y-6">
+      <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+        <div>
+          <h2 class="text-xl font-bold text-slate-900">Production Management</h2>
+          <p class="text-sm text-slate-500">Turn raw materials into finished products using simple recipes.</p>
+        </div>
+        <button type="button" id="openNewRecipeBtn" class="inline-flex items-center justify-center gap-2 bg-white border border-slate-200 hover:bg-slate-50 text-slate-700 text-sm font-semibold px-4 py-2.5 rounded-xl transition shadow-sm">
+          <i data-lucide="book-open" class="w-4 h-4"></i> New Product Recipe
+        </button>
+      </div>
+
+      <div class="grid grid-cols-1 lg:grid-cols-12 gap-6">
+        <div class="lg:col-span-5 bg-white rounded-2xl border border-slate-200 p-5 shadow-sm space-y-4">
+          <h3 class="text-base font-semibold text-slate-900 flex items-center gap-2">
+            <i data-lucide="play" class="w-4 h-4 text-indigo-600"></i> Start a Production Run
+          </h3>
+          <form id="startProdForm" class="space-y-4">
+            <div>
+              <label for="prodProductSelect" class="block text-xs font-semibold text-slate-600 mb-1">Finished Product to Make</label>
+              <select id="prodProductSelect" class="w-full border border-slate-200 rounded-xl px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-indigo-500"></select>
+            </div>
+            <div>
+              <label for="prodQtyInput" class="block text-xs font-semibold text-slate-600 mb-1">Quantity to Produce</label>
+              <input id="prodQtyInput" type="number" min="1" value="5" class="w-full border border-slate-200 rounded-xl px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-indigo-500" />
+            </div>
+            <div class="bg-slate-50 rounded-xl p-3.5 border border-slate-200">
+              <p class="text-xs font-semibold text-slate-700 mb-2">Required Raw Materials:</p>
+              <div id="prodMaterialsPreview" class="space-y-1.5 text-xs"></div>
+            </div>
+            <button type="submit" id="startProdSubmitBtn" class="w-full bg-indigo-600 hover:bg-indigo-700 disabled:bg-slate-300 disabled:cursor-not-allowed text-white font-semibold text-sm py-2.5 rounded-xl transition">
+              Start Production (Reserves Raw Materials)
+            </button>
+          </form>
+        </div>
+
+        <div class="lg:col-span-7 bg-white rounded-2xl border border-slate-200 p-5 shadow-sm space-y-4">
+          <h3 class="text-base font-semibold text-slate-900">Production Runs</h3>
+          <p class="text-xs text-slate-500">Click <strong>Complete Run</strong> when finished to add the products to your sellable stock.</p>
+          <div id="productionRunsList" class="space-y-3"></div>
+        </div>
+      </div>
+
+      <div class="bg-white rounded-2xl border border-slate-200 p-5 shadow-sm">
+        <h3 class="text-base font-semibold text-slate-900 mb-3">Product Recipes (Bill of Materials)</h3>
+        <div id="recipesGrid" class="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4"></div>
+      </div>
+    </section>
+
+    <!-- SALES TAB -->
+    <section id="tab-sales" class="tab-panel hidden space-y-6">
+      <div>
+        <h2 class="text-xl font-bold text-slate-900">Sales Orders</h2>
+        <p class="text-sm text-slate-500">Create customer orders and fulfill them from your finished goods stock.</p>
+      </div>
+
+      <div class="grid grid-cols-1 lg:grid-cols-12 gap-6">
+        <div class="lg:col-span-4 bg-white rounded-2xl border border-slate-200 p-5 shadow-sm space-y-4">
+          <h3 class="text-base font-semibold text-slate-900 flex items-center gap-2">
+            <i data-lucide="plus-square" class="w-4 h-4 text-emerald-600"></i> Create Sales Order
+          </h3>
+          <form id="createSaleForm" class="space-y-4">
+            <div>
+              <label for="saleCustomerInput" class="block text-xs font-semibold text-slate-600 mb-1">Customer / Platform</label>
+              <input id="saleCustomerInput" type="text" required placeholder="e.g. Amazon Easy Ship" class="w-full border border-slate-200 rounded-xl px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-emerald-500" />
+            </div>
+            <div>
+              <label for="saleProductSelect" class="block text-xs font-semibold text-slate-600 mb-1">Finished Product</label>
+              <select id="saleProductSelect" class="w-full border border-slate-200 rounded-xl px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-emerald-500"></select>
+            </div>
+            <div>
+              <label for="saleQtyInput" class="block text-xs font-semibold text-slate-600 mb-1">Quantity</label>
+              <input id="saleQtyInput" type="number" min="1" value="1" class="w-full border border-slate-200 rounded-xl px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-emerald-500" />
+            </div>
+            <div class="bg-slate-50 rounded-xl p-3.5 border border-slate-200 space-y-1 text-xs">
+              <div class="flex justify-between">
+                <span class="text-slate-500">Available Stock:</span>
+                <span id="saleAvailStock" class="font-semibold text-slate-800">0</span>
+              </div>
+              <div class="flex justify-between text-sm pt-1 border-t border-slate-200">
+                <span class="font-semibold text-slate-700">Order Total:</span>
+                <span id="saleOrderTotal" class="font-bold text-emerald-700">₹0</span>
+              </div>
+            </div>
+            <label class="flex items-center gap-2 text-xs text-slate-700 cursor-pointer select-none">
+              <input id="saleAutoFulfill" type="checkbox" checked class="rounded border-slate-300 text-emerald-600 focus:ring-emerald-500" />
+              <span>Auto-fulfill &amp; deduct stock immediately</span>
+            </label>
+            <button type="submit" class="w-full bg-emerald-600 hover:bg-emerald-700 text-white font-semibold text-sm py-2.5 rounded-xl transition">
+              Create Order
+            </button>
+          </form>
+        </div>
+
+        <div class="lg:col-span-8 bg-white rounded-2xl border border-slate-200 shadow-sm overflow-hidden">
+          <div class="p-4 border-b border-slate-100 flex items-center justify-between">
+            <h3 class="text-base font-semibold text-slate-900">Order History</h3>
+            <span id="salesSummaryBadge" class="text-xs font-medium text-slate-500">0 orders</span>
+          </div>
+          <div id="salesMobileCards" class="md:hidden divide-y divide-slate-100"></div>
+          <div class="hidden md:block overflow-x-auto">
+            <table class="w-full text-left border-collapse">
+              <thead>
+                <tr class="bg-slate-50 border-b border-slate-200 text-xs font-semibold text-slate-500 uppercase tracking-wider">
+                  <th class="py-3 px-4">Order</th>
+                  <th class="py-3 px-4">Customer</th>
+                  <th class="py-3 px-4">Product &amp; Qty</th>
+                  <th class="py-3 px-4">Total</th>
+                  <th class="py-3 px-4">Status</th>
+                  <th class="py-3 px-4 text-right">Action</th>
+                </tr>
+              </thead>
+              <tbody id="salesTableBody" class="divide-y divide-slate-100 text-sm"></tbody>
+            </table>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- EXPENSES & ADS TAB -->
+    <section id="tab-expenses" class="tab-panel hidden space-y-6">
+      <div>
+        <h2 class="text-xl font-bold text-slate-900">Expenses &amp; Ads Performance</h2>
+        <p class="text-sm text-slate-500">Track product launch costs (purchasing, shipping, packaging, tools) and ad campaigns.</p>
+      </div>
+
+      <div class="grid grid-cols-1 lg:grid-cols-12 gap-6">
+        <!-- Add Expense -->
+        <div class="lg:col-span-5 bg-white rounded-2xl border border-slate-200 p-5 shadow-sm space-y-4">
+          <div class="flex flex-wrap items-center justify-between gap-2">
+            <h3 class="text-base font-semibold text-slate-900">Monthly Expense Sheet</h3>
+            <div class="flex items-center gap-2">
+              <label for="expenseMonthFilter" class="sr-only">Filter by Month</label>
+              <select id="expenseMonthFilter" class="text-xs font-medium bg-slate-100 border border-slate-200 rounded-lg px-2.5 py-1.5 text-slate-700">
+                <option value="all">All Months</option>
+              </select>
+              <span id="expenseTotalBadge" class="text-sm font-bold text-rose-700">₹0</span>
+            </div>
+          </div>
+
+          <!-- Monthly Summary Pills -->
+          <div id="monthlyExpenseSummary" class="flex flex-wrap gap-1.5"></div>
+
+          <form id="addExpenseForm" class="grid grid-cols-1 sm:grid-cols-2 gap-2">
+            <input id="expMonthInput" type="month" required aria-label="Expense month" class="border border-slate-200 rounded-xl px-2.5 py-2 text-xs" />
+            <input id="expCatInput" type="text" required placeholder="Category (e.g. Packaging)" aria-label="Expense category" class="border border-slate-200 rounded-xl px-3 py-2 text-sm" />
+            <select id="expProductSelect" aria-label="Product this expense belongs to" class="border border-slate-200 rounded-xl px-2.5 py-2 text-sm bg-white">
+              <option value="">Unassigned / General</option>
+            </select>
+            <input id="expAmtInput" type="number" min="0" step="0.01" required placeholder="Amount" aria-label="Expense amount" class="border border-slate-200 rounded-xl px-2.5 py-2 text-sm" />
+            <button type="submit" class="sm:col-span-2 bg-slate-900 hover:bg-slate-800 text-white text-xs font-semibold px-3 py-2 rounded-xl transition">Add</button>
+          </form>
+          <div class="overflow-x-auto">
+            <table class="w-full text-left border-collapse text-sm">
+              <thead>
+                <tr class="bg-slate-50 border-b border-slate-200 text-xs font-semibold text-slate-500 uppercase">
+                  <th class="py-2.5 px-3">Month / Category</th>
+                  <th class="py-2.5 px-3">Product</th>
+                  <th class="py-2.5 px-3 text-right">Amount</th>
+                  <th class="py-2.5 px-3 text-right"></th>
+                </tr>
+              </thead>
+              <tbody id="expensesTableBody" class="divide-y divide-slate-100"></tbody>
+            </table>
+          </div>
+        </div>
+
+        <!-- Ads Data Sheet -->
+        <div class="lg:col-span-7 bg-white rounded-2xl border border-slate-200 p-5 shadow-sm space-y-4">
+          <h3 class="text-base font-semibold text-slate-900">Ads Data Sheet</h3>
+          <form id="addAdForm" class="grid grid-cols-2 sm:grid-cols-4 gap-2">
+            <input id="adDateInput" type="text" required placeholder="Date (e.g. 2 Nov-25)" class="border border-slate-200 rounded-xl px-2.5 py-2 text-xs" />
+            <input id="adMonthInput" type="month" required aria-label="Ad month" class="border border-slate-200 rounded-xl px-2.5 py-2 text-xs" />
+            <select id="adProdSelect" aria-label="Product this ad belongs to" class="border border-slate-200 rounded-xl px-2.5 py-2 text-xs bg-white">
+              <option value="">Unassigned / General</option>
+            </select>
+            <input id="adProdInput" type="text" required placeholder="Product Name" class="border border-slate-200 rounded-xl px-2.5 py-2 text-xs" />
+            <input id="adTypeInput" type="text" value="Sponsored Products" class="border border-slate-200 rounded-xl px-2.5 py-2 text-xs" />
+            <input id="adClicksInput" type="number" min="0" required placeholder="Clicks" class="border border-slate-200 rounded-xl px-2.5 py-2 text-xs" />
+            <input id="adSpendInput" type="number" min="0" step="0.01" required placeholder="Spend" class="border border-slate-200 rounded-xl px-2.5 py-2 text-xs" />
+            <input id="adOrdersInput" type="number" min="0" required placeholder="Orders" class="border border-slate-200 rounded-xl px-2.5 py-2 text-xs" />
+            <input id="adSalesInput" type="number" min="0" step="0.01" required placeholder="Ad Sales" class="border border-slate-200 rounded-xl px-2.5 py-2 text-xs" />
+            <button type="submit" class="bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-semibold px-3 py-2 rounded-xl transition">Add Ad Row</button>
+          </form>
+          <div class="overflow-x-auto">
+            <table class="w-full text-left border-collapse text-xs sm:text-sm">
+              <thead>
+                <tr class="bg-slate-50 border-b border-slate-200 text-xs font-semibold text-slate-500 uppercase">
+                  <th class="py-2.5 px-3">Date / Product</th>
+                  <th class="py-2.5 px-3">Month</th>
+                  <th class="py-2.5 px-3">Clicks / CPC</th>
+                  <th class="py-2.5 px-3">Spend</th>
+                  <th class="py-2.5 px-3">Orders / Sales</th>
+                  <th class="py-2.5 px-3">ACOS</th>
+                  <th class="py-2.5 px-3"></th>
+                </tr>
+              </thead>
+              <tbody id="adsTableBody" class="divide-y divide-slate-100"></tbody>
+            </table>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- PRODUCT RESEARCH TAB -->
+    <section id="tab-research" class="tab-panel hidden space-y-5">
+      <div>
+        <h2 class="text-xl font-bold text-slate-900">Product Research Sheet</h2>
+        <p class="text-sm text-slate-500">Compare competitor pricing, monthly sales, reviews, and sourcing costs before launching new products.</p>
+      </div>
+
+      <div class="bg-white rounded-2xl border border-slate-200 p-5 shadow-sm">
+        <form id="addResearchForm" class="grid grid-cols-1 sm:grid-cols-3 lg:grid-cols-5 gap-2.5">
+          <input id="resNameInput" type="text" required placeholder="Product Name" class="border border-slate-200 rounded-xl px-3 py-2 text-sm" />
+          <input id="resCatInput" type="text" placeholder="Category" class="border border-slate-200 rounded-xl px-3 py-2 text-sm" />
+          <input id="resLinkInput" type="url" placeholder="Competitor URL (https://...)" class="border border-slate-200 rounded-xl px-3 py-2 text-sm" />
+          <input id="resPriceInput" type="number" min="0" step="0.01" required placeholder="Selling Price" class="border border-slate-200 rounded-xl px-3 py-2 text-sm" />
+          <input id="resCostInput" type="number" min="0" step="0.01" required placeholder="Sourcing Cost" class="border border-slate-200 rounded-xl px-3 py-2 text-sm" />
+          <input id="resSalesInput" type="number" min="0" placeholder="Monthly Sales" class="border border-slate-200 rounded-xl px-3 py-2 text-sm" />
+          <input id="resCompInput" type="text" placeholder="Competition (Low/Med/High)" class="border border-slate-200 rounded-xl px-3 py-2 text-sm" />
+          <input id="resReviewsInput" type="number" min="0" placeholder="Reviews" class="border border-slate-200 rounded-xl px-3 py-2 text-sm" />
+          <input id="resSupplierInput" type="text" placeholder="Supplier" class="border border-slate-200 rounded-xl px-3 py-2 text-sm" />
+          <button type="submit" class="bg-indigo-600 hover:bg-indigo-700 text-white text-sm font-semibold px-4 py-2 rounded-xl transition">+ Add Research</button>
+        </form>
+      </div>
+
+      <div class="bg-white rounded-2xl border border-slate-200 shadow-sm overflow-hidden">
+        <div class="overflow-x-auto">
+          <table class="w-full text-left border-collapse text-sm">
+            <thead>
+              <tr class="bg-slate-50 border-b border-slate-200 text-xs font-semibold text-slate-500 uppercase">
+                <th class="py-3 px-4">Product &amp; Category</th>
+                <th class="py-3 px-4">Sell Price</th>
+                <th class="py-3 px-4">Sourcing Cost</th>
+                <th class="py-3 px-4">Gross Margin</th>
+                <th class="py-3 px-4">Mo. Sales / Reviews</th>
+                <th class="py-3 px-4">Competition / Supplier</th>
+                <th class="py-3 px-4 text-right"></th>
+              </tr>
+            </thead>
+            <tbody id="researchTableBody" class="divide-y divide-slate-100"></tbody>
+          </table>
+        </div>
+      </div>
+    </section>
+
+    <!-- REPORTS TAB -->
+    <section id="tab-reports" class="tab-panel hidden space-y-6">
+      <div class="flex flex-col lg:flex-row lg:items-center justify-between gap-3">
+        <div>
+          <h2 class="text-xl font-bold text-slate-900">Product &amp; Monthly Reports</h2>
+          <p class="text-sm text-slate-500">Month-wise sales, price distribution, ad spend and expenditure for every product. <span class="text-slate-400">✎ tags show who last edited a column.</span></p>
+        </div>
+        <div class="flex flex-wrap gap-2">
+          <label for="reportProductFilter" class="sr-only">Filter report by product</label>
+          <select id="reportProductFilter" class="text-xs font-medium bg-white border border-slate-200 rounded-lg px-2.5 py-1.5 text-slate-700">
+            <option value="all">All products</option>
+          </select>
+          <label for="reportMonthFilter" class="sr-only">Filter report by month</label>
+          <select id="reportMonthFilter" class="text-xs font-medium bg-white border border-slate-200 rounded-lg px-2.5 py-1.5 text-slate-700">
+            <option value="all">All months</option>
+          </select>
+        </div>
+      </div>
+
+      <div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
+        <div class="bg-white rounded-2xl border border-slate-200 p-5 shadow-sm">
+          <div class="flex items-center justify-between">
+            <span class="text-xs font-semibold uppercase tracking-wider text-slate-500">Sales</span>
+            <span class="w-8 h-8 rounded-lg bg-emerald-50 text-emerald-600 flex items-center justify-center"><i data-lucide="trending-up" class="w-4 h-4"></i></span>
+          </div>
+          <p id="reportKpiSales" class="text-2xl font-bold text-slate-900 mt-2">₹0</p>
+          <p class="text-xs text-slate-500 mt-1">Fulfilled sales orders</p>
+        </div>
+        <div class="bg-white rounded-2xl border border-slate-200 p-5 shadow-sm">
+          <div class="flex items-center justify-between">
+            <span class="text-xs font-semibold uppercase tracking-wider text-slate-500">Expenditure</span>
+            <span class="w-8 h-8 rounded-lg bg-rose-50 text-rose-600 flex items-center justify-center"><i data-lucide="credit-card" class="w-4 h-4"></i></span>
+          </div>
+          <p id="reportKpiExpenditure" class="text-2xl font-bold text-slate-900 mt-2">₹0</p>
+          <p class="text-xs text-slate-500 mt-1">From the expense sheet</p>
+        </div>
+        <div class="bg-white rounded-2xl border border-slate-200 p-5 shadow-sm">
+          <div class="flex items-center justify-between">
+            <span class="text-xs font-semibold uppercase tracking-wider text-slate-500">Ad Spend</span>
+            <span class="w-8 h-8 rounded-lg bg-amber-50 text-amber-600 flex items-center justify-center"><i data-lucide="megaphone" class="w-4 h-4"></i></span>
+          </div>
+          <p id="reportKpiAdSpend" class="text-2xl font-bold text-slate-900 mt-2">₹0</p>
+          <p class="text-xs text-slate-500 mt-1">From the ads sheet</p>
+        </div>
+        <div class="bg-white rounded-2xl border border-slate-200 p-5 shadow-sm">
+          <div class="flex items-center justify-between">
+            <span class="text-xs font-semibold uppercase tracking-wider text-slate-500">Net</span>
+            <span class="w-8 h-8 rounded-lg bg-indigo-50 text-indigo-600 flex items-center justify-center"><i data-lucide="wallet" class="w-4 h-4"></i></span>
+          </div>
+          <p id="reportKpiNet" class="text-2xl font-bold text-slate-900 mt-2">₹0</p>
+          <p class="text-xs text-slate-500 mt-1">Sales − expenditure</p>
+        </div>
+      </div>
+
+      <div class="bg-white rounded-2xl border border-slate-200 p-5 shadow-sm">
+        <div class="mb-4">
+          <h3 class="text-base font-semibold text-slate-900">Monthly Sales, Expenditure &amp; Ad Spend</h3>
+          <p class="text-xs text-slate-500">Sales use fulfilled orders and the price recorded when the order was created.</p>
+        </div>
+        <div class="relative h-72">
+          <canvas id="reportChart"></canvas>
+        </div>
+      </div>
+
+      <div class="bg-white rounded-2xl border border-slate-200 shadow-sm overflow-hidden">
+        <div class="p-4 border-b border-slate-100">
+          <h3 class="text-base font-semibold text-slate-900">Month-wise Sales &amp; Expenditure by Product</h3>
+          <p class="text-xs text-slate-500">Each cell shows sales and expenditure for that product and month.</p>
+        </div>
+        <div class="overflow-x-auto">
+          <table class="w-full text-left border-collapse text-sm">
+            <thead id="reportMatrixHead"></thead>
+            <tbody id="reportMatrixBody" class="divide-y divide-slate-100"></tbody>
+          </table>
+        </div>
+      </div>
+
+      <div class="bg-white rounded-2xl border border-slate-200 shadow-sm overflow-hidden">
+        <div class="p-4 border-b border-slate-100">
+          <h3 class="text-base font-semibold text-slate-900">Price Distribution, Ad Spend &amp; Monthly Expenditure</h3>
+          <p class="text-xs text-slate-500">Price mix lists selling prices and units sold. Expenditure comes from the expense sheet; ad spend comes from the ads sheet.</p>
+        </div>
+        <div class="overflow-x-auto">
+          <table class="w-full text-left border-collapse text-sm">
+            <thead>
+              <tr class="bg-slate-50 border-b border-slate-200 text-xs font-semibold text-slate-500 uppercase tracking-wider">
+                <th class="py-3 px-4">Product</th>
+                <th class="py-3 px-4">Month</th>
+                <th class="py-3 px-4">Units Sold</th>
+                <th class="py-3 px-4">Sales</th>
+                <th class="py-3 px-4">Avg Price</th>
+                <th class="py-3 px-4">Price Mix</th>
+                <th class="py-3 px-4">Ad Spend</th>
+                <th class="py-3 px-4">Ad Sales</th>
+                <th class="py-3 px-4">Expenditure</th>
+                <th class="py-3 px-4">Net</th>
+                <th class="py-3 px-4">Edited by</th>
+              </tr>
+            </thead>
+            <tbody id="reportDetailBody" class="divide-y divide-slate-100"></tbody>
+          </table>
+        </div>
+      </div>
+    </section>
+
+  </main>
+
+  <!-- Toast Notification -->
+  <div id="toastContainer" class="fixed bottom-4 right-4 z-50 space-y-2 max-w-sm"></div>
+
+  <!-- Add / Edit Item Modal -->
+  <div id="itemModal" class="hidden fixed inset-0 z-50 modal-backdrop flex items-center justify-center p-4">
+    <div class="bg-white rounded-2xl shadow-xl border border-slate-200 w-full max-w-lg p-6 space-y-4 max-h-[90vh] overflow-y-auto">
+      <div class="flex items-center justify-between">
+        <h3 id="itemModalTitle" class="text-lg font-bold text-slate-900">Add Inventory Item</h3>
+        <button type="button" class="close-modal text-slate-400 hover:text-slate-600"><i data-lucide="x" class="w-5 h-5"></i></button>
+      </div>
+      <form id="itemForm" class="space-y-3.5">
+        <input type="hidden" id="editItemId" />
+        <div>
+          <label for="itemNameInput" class="block text-xs font-semibold text-slate-600 mb-1">Product / Item Name</label>
+          <input id="itemNameInput" type="text" required placeholder="e.g. Blouse Organiser for Wardrobe" class="w-full border border-slate-200 rounded-xl px-3 py-2 text-sm" />
+        </div>
+        <div class="grid grid-cols-2 gap-3">
+          <div>
+            <label for="itemSkuInput" class="block text-xs font-semibold text-slate-600 mb-1">SKU</label>
+            <input id="itemSkuInput" type="text" required placeholder="FG-101" class="w-full border border-slate-200 rounded-xl px-3 py-2 text-sm" />
+          </div>
+          <div>
+            <label for="itemTypeSelect" class="block text-xs font-semibold text-slate-600 mb-1">Category</label>
+            <select id="itemTypeSelect" class="w-full border border-slate-200 rounded-xl px-3 py-2 text-sm">
+              <option value="finished">Finished Good</option>
+              <option value="raw">Raw Material</option>
+            </select>
+          </div>
+        </div>
+        <div class="grid grid-cols-3 gap-3">
+          <div>
+            <label for="itemSupplierInput" class="block text-xs font-semibold text-slate-600 mb-1">Supplier</label>
+            <input id="itemSupplierInput" type="text" placeholder="Shri Shyam Ent." class="w-full border border-slate-200 rounded-xl px-3 py-2 text-sm" />
+          </div>
+          <div>
+            <label for="itemDateInput" class="block text-xs font-semibold text-slate-600 mb-1">Purchase Date</label>
+            <input id="itemDateInput" type="date" class="w-full border border-slate-200 rounded-xl px-3 py-2 text-sm" />
+          </div>
+          <div>
+            <label for="itemShipTypeInput" class="block text-xs font-semibold text-slate-600 mb-1">Ship Type</label>
+            <input id="itemShipTypeInput" type="text" placeholder="EASY SHIP" class="w-full border border-slate-200 rounded-xl px-3 py-2 text-sm" />
+          </div>
+        </div>
+        <div class="grid grid-cols-4 gap-2.5">
+          <div>
+            <label for="itemPurchasedInput" class="block text-xs font-semibold text-slate-600 mb-1">Purchased</label>
+            <input id="itemPurchasedInput" type="number" min="0" value="0" class="w-full border border-slate-200 rounded-xl px-2.5 py-2 text-sm" />
+          </div>
+          <div>
+            <label for="itemSoldInput" class="block text-xs font-semibold text-slate-600 mb-1">Sold</label>
+            <input id="itemSoldInput" type="number" min="0" value="0" class="w-full border border-slate-200 rounded-xl px-2.5 py-2 text-sm" />
+          </div>
+          <div>
+            <label for="itemReturnedInput" class="block text-xs font-semibold text-slate-600 mb-1">Returned</label>
+            <input id="itemReturnedInput" type="number" min="0" value="0" class="w-full border border-slate-200 rounded-xl px-2.5 py-2 text-sm" />
+          </div>
+          <div>
+            <label for="itemQtyInput" class="block text-xs font-semibold text-slate-600 mb-1">Current Stock</label>
+            <input id="itemQtyInput" type="number" min="0" required value="0" class="w-full border border-slate-200 rounded-xl px-2.5 py-2 text-sm" />
+          </div>
+        </div>
+        <div class="grid grid-cols-4 gap-2.5">
+          <div>
+            <label for="itemUnitInput" class="block text-xs font-semibold text-slate-600 mb-1">Unit</label>
+            <input id="itemUnitInput" type="text" required value="pcs" class="w-full border border-slate-200 rounded-xl px-2.5 py-2 text-sm" />
+          </div>
+          <div>
+            <label for="itemReorderInput" class="block text-xs font-semibold text-slate-600 mb-1">Reorder At</label>
+            <input id="itemReorderInput" type="number" min="0" required value="15" class="w-full border border-slate-200 rounded-xl px-2.5 py-2 text-sm" />
+          </div>
+          <div>
+            <label for="itemCostInput" class="block text-xs font-semibold text-slate-600 mb-1">Cost / Unit</label>
+            <input id="itemCostInput" type="number" min="0" step="0.01" required value="0" class="w-full border border-slate-200 rounded-xl px-2.5 py-2 text-sm" />
+          </div>
+          <div>
+            <label for="itemPriceInput" class="block text-xs font-semibold text-slate-600 mb-1">Sell Price</label>
+            <input id="itemPriceInput" type="number" min="0" step="0.01" value="0" class="w-full border border-slate-200 rounded-xl px-2.5 py-2 text-sm" />
+          </div>
+        </div>
+        <label id="itemAutoExpenseRow" class="flex items-center gap-2 text-xs text-slate-700 cursor-pointer select-none bg-slate-50 border border-slate-200 rounded-xl px-3 py-2">
+          <input id="itemAutoExpense" type="checkbox" checked class="rounded border-slate-300 text-indigo-600 focus:ring-indigo-500" />
+          <span>Auto-record purchase cost (Qty × Cost) in Expense Sheet</span>
+        </label>
+        <div class="flex items-center justify-between gap-2 pt-2">
+          <button type="button" id="modalDeleteItemBtn" class="hidden px-3.5 py-2 rounded-xl text-sm font-semibold bg-rose-50 text-rose-700 hover:bg-rose-100 transition">Delete Item</button>
+          <div class="flex justify-end gap-2 ml-auto">
+            <button type="button" class="close-modal px-4 py-2 rounded-xl text-sm font-medium text-slate-600 hover:bg-slate-100">Cancel</button>
+            <button type="submit" class="px-4 py-2 rounded-xl text-sm font-semibold bg-indigo-600 hover:bg-indigo-700 text-white">Save Item</button>
+          </div>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <!-- Quick Restock Modal -->
+  <div id="restockModal" class="hidden fixed inset-0 z-50 modal-backdrop flex items-center justify-center p-4">
+    <div class="bg-white rounded-2xl shadow-xl border border-slate-200 w-full max-w-sm p-6 space-y-4">
+      <div class="flex items-center justify-between">
+        <h3 class="text-lg font-bold text-slate-900">Adjust Stock</h3>
+        <button type="button" class="close-modal text-slate-400 hover:text-slate-600"><i data-lucide="x" class="w-5 h-5"></i></button>
+      </div>
+      <p id="restockItemLabel" class="text-sm text-slate-600 font-medium"></p>
+      <form id="restockForm" class="space-y-4">
+        <input type="hidden" id="restockItemId" />
+        <div>
+          <label for="restockDeltaInput" class="block text-xs font-semibold text-slate-600 mb-1">Quantity to Add (use negative to subtract)</label>
+          <input id="restockDeltaInput" type="number" required value="20" class="w-full border border-slate-200 rounded-xl px-3 py-2 text-sm" />
+        </div>
+        <label class="flex items-center gap-2 text-xs text-slate-700 cursor-pointer select-none">
+          <input id="restockAutoExpense" type="checkbox" checked class="rounded border-slate-300 text-indigo-600 focus:ring-indigo-500" />
+          <span>Auto-log purchase cost to Expense Sheet</span>
+        </label>
+        <div class="flex justify-end gap-2">
+          <button type="button" class="close-modal px-4 py-2 rounded-xl text-sm font-medium text-slate-600 hover:bg-slate-100">Cancel</button>
+          <button type="submit" class="px-4 py-2 rounded-xl text-sm font-semibold bg-indigo-600 hover:bg-indigo-700 text-white">Update Stock</button>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <!-- New Recipe Modal -->
+  <div id="recipeModal" class="hidden fixed inset-0 z-50 modal-backdrop flex items-center justify-center p-4">
+    <div class="bg-white rounded-2xl shadow-xl border border-slate-200 w-full max-w-md p-6 space-y-4">
+      <div class="flex items-center justify-between">
+        <h3 class="text-lg font-bold text-slate-900">Create Product Recipe</h3>
+        <button type="button" class="close-modal text-slate-400 hover:text-slate-600"><i data-lucide="x" class="w-5 h-5"></i></button>
+      </div>
+      <form id="recipeForm" class="space-y-4">
+        <div>
+          <label for="recipeProductSelect" class="block text-xs font-semibold text-slate-600 mb-1">Finished Product</label>
+          <select id="recipeProductSelect" class="w-full border border-slate-200 rounded-xl px-3 py-2 text-sm"></select>
+        </div>
+        <div>
+          <div class="flex items-center justify-between mb-1.5">
+            <label class="text-xs font-semibold text-slate-600">Raw Materials Needed (per 1 unit)</label>
+            <button type="button" id="addRecipeRowBtn" class="text-xs font-semibold text-indigo-600 hover:text-indigo-800">+ Add Material</button>
+          </div>
+          <div id="recipeRowsContainer" class="space-y-2 max-h-52 overflow-y-auto"></div>
+        </div>
+        <div class="flex justify-end gap-2 pt-2">
+          <button type="button" class="close-modal px-4 py-2 rounded-xl text-sm font-medium text-slate-600 hover:bg-slate-100">Cancel</button>
+          <button type="submit" class="px-4 py-2 rounded-xl text-sm font-semibold bg-indigo-600 hover:bg-indigo-700 text-white">Save Recipe</button>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <!-- Virtual Bill Receipt Modal -->
+  <div id="receiptModal" class="hidden fixed inset-0 z-50 modal-backdrop flex items-center justify-center p-4">
+    <div id="receiptModalBox" class="bg-white rounded-2xl shadow-xl border border-slate-200 w-full max-w-md p-6 space-y-4 max-h-[92vh] overflow-y-auto">
+      <div class="flex items-center justify-between no-print">
+        <h3 class="text-base font-bold text-slate-900 flex items-center gap-2">
+          <i data-lucide="receipt" class="w-4 h-4 text-indigo-600"></i> Virtual Bill Receipt
+        </h3>
+        <button type="button" class="close-modal text-slate-400 hover:text-slate-600"><i data-lucide="x" class="w-5 h-5"></i></button>
+      </div>
+
+      <div class="no-print">
+        <label for="receiptBizNameInput" class="block text-xs font-semibold text-slate-500 mb-1">Your Business Name (shown on bill)</label>
+        <input id="receiptBizNameInput" type="text" placeholder="StockFlow Store" class="w-full border border-slate-200 rounded-xl px-3 py-1.5 text-sm" />
+      </div>
+
+      <div id="receiptPrintArea" class="border border-dashed border-slate-300 rounded-xl p-5 bg-slate-50/50 space-y-4 text-sm">
+        <div class="text-center border-b border-dashed border-slate-300 pb-3">
+          <h4 id="recBizTitle" class="text-lg font-bold text-slate-900 uppercase tracking-wide">StockFlow Store</h4>
+          <p class="text-xs text-slate-500 mt-0.5">OFFICIAL BILL RECEIPT</p>
+        </div>
+        <div class="grid grid-cols-2 gap-2 text-xs">
+          <div><span class="text-slate-400 block">Receipt No.</span><span id="recOrderId" class="font-bold text-slate-900">SO-501</span></div>
+          <div class="text-right"><span class="text-slate-400 block">Date</span><span id="recDate" class="font-semibold text-slate-800">2026-12-12</span></div>
+          <div><span class="text-slate-400 block">Billed To</span><span id="recCustomer" class="font-semibold text-slate-900">Customer</span></div>
+          <div class="text-right"><span class="text-slate-400 block">Status</span><span id="recStatus" class="font-bold text-emerald-700">FULFILLED</span></div>
+        </div>
+        <div class="border-t border-b border-dashed border-slate-300 py-3">
+          <div class="flex justify-between text-xs font-semibold text-slate-500 mb-2">
+            <span>Item</span>
+            <span>Amount</span>
+          </div>
+          <div class="flex justify-between items-start gap-2">
+            <div>
+              <div id="recItemName" class="font-semibold text-slate-900">Product</div>
+              <div id="recItemMeta" class="text-xs text-slate-500">1 × ₹0</div>
+            </div>
+            <div id="recLineTotal" class="font-bold text-slate-900">₹0</div>
+          </div>
+        </div>
+        <div class="flex items-center justify-between text-base font-bold text-slate-900">
+          <span>Grand Total</span>
+          <span id="recGrandTotal" class="text-emerald-700">₹0</span>
+        </div>
+        <p class="text-center text-xs text-slate-400 pt-1">Thank you for your business!</p>
+      </div>
+
+      <div class="grid grid-cols-2 sm:flex sm:flex-wrap items-center justify-end gap-2 no-print">
+        <button type="button" id="whatsappReceiptBtn" class="inline-flex items-center justify-center gap-1.5 px-3.5 py-2 rounded-xl text-xs sm:text-sm font-semibold bg-emerald-600 hover:bg-emerald-700 text-white transition">
+          <i data-lucide="message-circle" class="w-4 h-4"></i> WhatsApp
+        </button>
+        <button type="button" id="shareReceiptBtn" class="inline-flex items-center justify-center gap-1.5 px-3.5 py-2 rounded-xl text-xs sm:text-sm font-semibold bg-slate-900 hover:bg-slate-800 text-white transition">
+          <i data-lucide="share-2" class="w-4 h-4"></i> Share
+        </button>
+        <button type="button" id="downloadReceiptPngBtn" class="inline-flex items-center justify-center gap-1.5 px-3.5 py-2 rounded-xl text-xs sm:text-sm font-semibold bg-slate-100 hover:bg-slate-200 text-slate-800 transition">
+          <i data-lucide="image-down" class="w-4 h-4"></i> Save Image
+        </button>
+        <button type="button" id="copyReceiptBtn" class="inline-flex items-center justify-center gap-1.5 px-3.5 py-2 rounded-xl text-xs sm:text-sm font-semibold bg-slate-100 hover:bg-slate-200 text-slate-800 transition">
+          <i data-lucide="copy" class="w-4 h-4"></i> Copy Text
+        </button>
+        <button type="button" id="printReceiptBtn" class="col-span-2 sm:col-span-1 inline-flex items-center justify-center gap-1.5 px-4 py-2 rounded-xl text-xs sm:text-sm font-semibold bg-indigo-600 hover:bg-indigo-700 text-white transition">
+          <i data-lucide="printer" class="w-4 h-4"></i> Print / Save PDF
+        </button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Delete Item Confirmation Modal -->
+  <div id="deleteItemModal" class="hidden fixed inset-0 z-50 modal-backdrop flex items-center justify-center p-4">
+    <div class="bg-white rounded-2xl shadow-xl border border-slate-200 w-full max-w-sm p-6 space-y-4">
+      <h3 class="text-lg font-bold text-slate-900">Delete Inventory Item?</h3>
+      <p id="deleteItemMessage" class="text-sm text-slate-600">Are you sure you want to delete this item?</p>
+      <input type="hidden" id="deleteTargetId" />
+      <div class="flex justify-end gap-2">
+        <button type="button" class="close-modal px-4 py-2 rounded-xl text-sm font-medium text-slate-600 hover:bg-slate-100">Cancel</button>
+        <button type="button" id="confirmDeleteItemBtn" class="px-4 py-2 rounded-xl text-sm font-semibold bg-rose-600 hover:bg-rose-700 text-white">Yes, Delete</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Server Login Overlay (shown when hosted on Render) -->
+  <div id="loginModal" class="hidden fixed inset-0 z-50 bg-slate-900/80 backdrop-blur-sm flex items-center justify-center p-4">
+    <div class="bg-white rounded-2xl shadow-2xl border border-slate-200 w-full max-w-sm p-6 space-y-4">
+      <div class="flex items-center gap-2.5">
+        <div class="w-9 h-9 rounded-xl bg-indigo-600 text-white flex items-center justify-center shrink-0">
+          <i data-lucide="lock" class="w-5 h-5"></i>
+        </div>
+        <div>
+          <h3 class="text-lg font-bold text-slate-900">StockFlow Sign In</h3>
+          <p class="text-xs text-slate-500">Owner &amp; CA Shared Workspace</p>
+        </div>
+      </div>
+      <form id="loginForm" class="space-y-3">
+        <div>
+          <label for="loginUserInput" class="block text-xs font-semibold text-slate-600 mb-1">Username</label>
+          <input id="loginUserInput" type="text" required autocomplete="username" placeholder="Enter username" class="w-full border border-slate-200 rounded-xl px-3 py-2 text-sm" />
+        </div>
+        <div>
+          <label for="loginPassInput" class="block text-xs font-semibold text-slate-600 mb-1">Password</label>
+          <input id="loginPassInput" type="password" required autocomplete="current-password" placeholder="Enter password" class="w-full border border-slate-200 rounded-xl px-3 py-2 text-sm" />
+        </div>
+        <p id="loginErrorMsg" class="hidden text-xs font-medium text-rose-600"></p>
+        <button type="submit" class="w-full bg-indigo-600 hover:bg-indigo-700 text-white font-semibold text-sm py-2.5 rounded-xl transition">
+          Sign In
+        </button>
+      </form>
+    </div>
+  </div>
+
+  <!-- Clear All Confirmation Modal -->
+  <div id="resetConfirmModal" class="hidden fixed inset-0 z-50 modal-backdrop flex items-center justify-center p-4">
+    <div class="bg-white rounded-2xl shadow-xl border border-slate-200 w-full max-w-sm p-6 space-y-4">
+      <h3 class="text-lg font-bold text-slate-900">Clear All Data?</h3>
+      <p class="text-sm text-slate-600">This will erase all inventory, expenses, ads, research, production runs, and sales orders and start fresh at zero.</p>
+      <div class="flex justify-end gap-2">
+        <button type="button" class="close-modal px-4 py-2 rounded-xl text-sm font-medium text-slate-600 hover:bg-slate-100">Cancel</button>
+        <button type="button" id="confirmResetBtn" class="px-4 py-2 rounded-xl text-sm font-semibold bg-rose-600 hover:bg-rose-700 text-white">Yes, Clear All</button>
+      </div>
+    </div>
+  </div>
+
+  <script src="/vendor/chart.umd.min.js"></script>
+  <script src="/vendor/lucide.min.js"></script>
+  <script src="/vendor/xlsx.full.min.js"></script>
+  <script src="/app.js"></script>
+</body>
+</html>

@@ -1,0 +1,22 @@
+{
+  "name": "stockflow-render",
+  "version": "1.0.0",
+  "description": "StockFlow Inventory, Production, Sales & Launch Tracker with PostgreSQL & CA Login for Render",
+  "main": "server.js",
+  "scripts": {
+    "start": "node server.js",
+    "build:css": "tailwindcss -i ./public/input.css -o ./public/styles.css --minify",
+    "dev:css": "tailwindcss -i ./public/input.css -o ./public/styles.css --watch"
+  },
+  "dependencies": {
+    "express": "^4.21.1",
+    "pg": "^8.13.1"
+  },
+  "engines": {
+    "node": ">=18.0.0"
+  },
+  "devDependencies": {
+    "pg-mem": "^3.0.14",
+    "tailwindcss": "3.4.17"
+  }
+}
