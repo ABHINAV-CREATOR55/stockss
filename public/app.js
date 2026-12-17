@@ -112,9 +112,109 @@ let useServerBackend = false;
 let saveTimer = null;
 let stateMeta = {};
 let currentUser = null;
+let authConfig = { googleEnabled: false };
 
 function clearLocalState() {
   try { localStorage.removeItem(STORAGE_KEY); } catch (_) {}
+}
+
+function applyAuthConfig() {
+  const section = document.getElementById('googleAuthSection');
+  if (section) section.classList.toggle('hidden', !authConfig.googleEnabled);
+}
+
+async function loadAuthConfig() {
+  try {
+    const res = await fetch('/api/auth/config');
+    if (res.ok) {
+      const payload = await res.json();
+      authConfig = { googleEnabled: Boolean(payload && payload.googleEnabled) };
+    }
+  } catch (_) {}
+  applyAuthConfig();
+}
+
+function showLoginView() {
+  const loginView = document.getElementById('loginView');
+  const registerView = document.getElementById('registerView');
+  if (loginView) loginView.classList.remove('hidden');
+  if (registerView) registerView.classList.add('hidden');
+  const errEl = document.getElementById('loginErrorMsg');
+  if (errEl) {
+    errEl.textContent = '';
+    errEl.classList.add('hidden');
+  }
+}
+
+function showRegisterView() {
+  const loginView = document.getElementById('loginView');
+  const registerView = document.getElementById('registerView');
+  if (loginView) loginView.classList.add('hidden');
+  if (registerView) registerView.classList.remove('hidden');
+  const errEl = document.getElementById('registerErrorMsg');
+  if (errEl) {
+    errEl.textContent = '';
+    errEl.classList.add('hidden');
+  }
+}
+
+const AUTH_ERROR_MESSAGES = {
+  email_exists: 'An account with this email already exists. Sign in with your password.',
+  google_conflict: 'That email is linked to a different Google account.',
+  google_unverified: 'Google did not return a verified email address.',
+  google_failed: 'Google sign-in failed. Please try again.',
+  google_cancelled: 'Google sign-in was cancelled.',
+  google_state: 'Google sign-in expired. Please try again.',
+  google_unavailable: 'Google sign-in is not configured.',
+  login_required: 'Please sign in again before connecting Google.',
+  google_email_mismatch: 'That Google email does not match this account. Use the matching Google account.'
+};
+
+function authErrorMessage(code) {
+  return AUTH_ERROR_MESSAGES[code] || 'Sign-in error. Please try again.';
+}
+
+function consumeAuthErrorFromUrl() {
+  const params = new URLSearchParams(window.location.search);
+  const authError = params.get('auth');
+  if (!authError) return null;
+  params.delete('auth');
+  const query = params.toString();
+  history.replaceState({}, '', window.location.pathname + (query ? '?' + query : ''));
+  return authError;
+}
+
+function showAuthErrorFromUrl() {
+  const authError = consumeAuthErrorFromUrl();
+  if (!authError) return;
+  const errEl = document.getElementById('loginErrorMsg');
+  if (errEl) {
+    errEl.textContent = authErrorMessage(authError);
+    errEl.classList.remove('hidden');
+  }
+}
+
+function showAuthErrorToastFromUrl() {
+  const authError = consumeAuthErrorFromUrl();
+  if (!authError) return;
+  showToast(authErrorMessage(authError), 'error');
+}
+
+function showLinkedFromUrl() {
+  const params = new URLSearchParams(window.location.search);
+  if (params.get('linked') !== 'google') return;
+  params.delete('linked');
+  const query = params.toString();
+  history.replaceState({}, '', window.location.pathname + (query ? '?' + query : ''));
+  showToast('Google connected. You can now sign in with Google.');
+}
+
+function showLoginModal() {
+  document.getElementById('loginModal').classList.remove('hidden');
+  showLoginView();
+  applyAuthConfig();
+  showAuthErrorFromUrl();
+  if (window.lucide) lucide.createIcons();
 }
 
 function saveState() {
@@ -137,7 +237,7 @@ async function pushStateToServer() {
     });
     if (res.status === 401) {
       showToast('Your session expired. Please sign in again.', 'error');
-      document.getElementById('loginModal').classList.remove('hidden');
+      showLoginModal();
       return;
     }
     if (!res.ok) {
@@ -168,17 +268,20 @@ async function initAppWithBackendCheck() {
       state = getEmptyState();
       stateMeta = {};
       renderAll();
-      document.getElementById('loginModal').classList.remove('hidden');
-      if (window.lucide) lucide.createIcons();
+      const workspaceBtn = document.getElementById('workspaceBtn');
+      if (workspaceBtn) workspaceBtn.classList.add('hidden');
+      showLoginModal();
       return;
     }
     if (res.ok) {
       const user = await res.json();
       showAuthenticatedUser(user);
       await loadServerState();
+      showLinkedFromUrl();
+      showAuthErrorToastFromUrl();
       return;
     }
-    document.getElementById('loginModal').classList.remove('hidden');
+    showLoginModal();
   } catch (e) {
     // Standalone mode (Canvas or local file)
     renderAll();
@@ -186,14 +289,16 @@ async function initAppWithBackendCheck() {
 }
 
 function showAuthenticatedUser(user) {
-  currentUser = { username: user.username, role: user.role };
+  currentUser = user;
   const badge = document.getElementById('userRoleBadge');
   const logoutBtn = document.getElementById('logoutBtn');
+  const workspaceBtn = document.getElementById('workspaceBtn');
   if (badge) {
     badge.textContent = `${user.role}: ${user.username}`;
     badge.classList.remove('hidden');
   }
   if (logoutBtn) logoutBtn.classList.remove('hidden');
+  if (workspaceBtn) workspaceBtn.classList.remove('hidden');
 }
 
 async function loadServerState() {
@@ -2425,7 +2530,9 @@ document.getElementById('loginForm').addEventListener('submit', async (e) => {
     if (!res.ok) {
       errEl.textContent = res.status === 429
         ? 'Too many login attempts. Please wait and try again.'
-        : 'Invalid username or password';
+        : res.status >= 500
+        ? 'Sign-in service is unavailable. Try again.'
+        : 'Invalid email/username or password';
       errEl.classList.remove('hidden');
       return;
     }
@@ -2442,8 +2549,201 @@ document.getElementById('loginForm').addEventListener('submit', async (e) => {
   }
 });
 
+document.getElementById('registerForm').addEventListener('submit', async (e) => {
+  e.preventDefault();
+  const errEl = document.getElementById('registerErrorMsg');
+  errEl.classList.add('hidden');
+  const payload = {
+    name: document.getElementById('registerNameInput').value.trim(),
+    email: document.getElementById('registerEmailInput').value.trim(),
+    password: document.getElementById('registerPassInput').value,
+    inviteCode: document.getElementById('registerInviteInput').value.trim()
+  };
+  try {
+    const res = await fetch('/api/register', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload)
+    });
+    let data = {};
+    try { data = await res.json(); } catch (_) {}
+    if (!res.ok) {
+      errEl.textContent = res.status === 429
+        ? 'Too many account creations. Please wait and try again.'
+        : (data && data.error) || 'Could not create the account.';
+      errEl.classList.remove('hidden');
+      return;
+    }
+    const user = data;
+    document.getElementById('loginModal').classList.add('hidden');
+    document.getElementById('registerForm').reset();
+    stateMeta = {};
+    showAuthenticatedUser(user);
+    await loadServerState();
+    showToast(`Welcome, ${user.username}!`);
+  } catch (err) {
+    errEl.textContent = 'Connection error. Try again.';
+    errEl.classList.remove('hidden');
+  }
+});
+
+document.getElementById('showRegisterBtn').addEventListener('click', showRegisterView);
+document.getElementById('showLoginBtn').addEventListener('click', showLoginView);
+
+function renderWorkspaceModal() {
+  if (!currentUser) return;
+  const current = currentUser.workspace || { id: '', name: 'Workspace' };
+  const currentNameEl = document.getElementById('workspaceCurrentName');
+  if (currentNameEl) currentNameEl.textContent = `${current.name} · ${currentUser.role}`;
+
+  const inviteSection = document.getElementById('workspaceInviteSection');
+  const inviteCodeEl = document.getElementById('workspaceInviteCode');
+  if (inviteSection && inviteCodeEl) {
+    if (currentUser.inviteCode) {
+      inviteSection.classList.remove('hidden');
+      inviteCodeEl.textContent = currentUser.inviteCode;
+    } else {
+      inviteSection.classList.add('hidden');
+      inviteCodeEl.textContent = '';
+    }
+  }
+
+  const listEl = document.getElementById('workspaceList');
+  if (listEl) {
+    const workspaces = currentUser.workspaces || [];
+    listEl.innerHTML = workspaces.map((workspace) => {
+      const active = workspace.id === current.id;
+      return `<button type="button" data-workspace-id="${escapeHtml(workspace.id)}" class="w-full text-left flex items-center justify-between gap-2 px-3 py-2 rounded-xl border transition ${active ? 'border-indigo-300 bg-indigo-50' : 'border-slate-200 bg-white hover:bg-slate-50'}">
+        <span class="text-sm font-medium text-slate-800">${escapeHtml(workspace.name)}</span>
+        <span class="text-[11px] font-semibold ${active ? 'text-indigo-700' : 'text-slate-500'}">${escapeHtml(workspace.role)}${active ? ' · current' : ''}</span>
+      </button>`;
+    }).join('') || '<p class="text-xs text-slate-400">No workspaces found.</p>';
+  }
+
+  const accountText = document.getElementById('workspaceAccountText');
+  if (accountText) {
+    const parts = [];
+    if (currentUser.email) parts.push(currentUser.email);
+    if (currentUser.hasPassword) parts.push('Email/password sign-in');
+    if (currentUser.googleLinked) parts.push('Google connected');
+    accountText.textContent = parts.join(' · ') || 'Account ready';
+  }
+
+  const linkBtn = document.getElementById('linkGoogleBtn');
+  if (linkBtn) {
+    linkBtn.classList.toggle('hidden', !(currentUser.googleEnabled && !currentUser.googleLinked));
+  }
+
+  const joinError = document.getElementById('workspaceJoinError');
+  if (joinError) joinError.classList.add('hidden');
+}
+
+function openWorkspaceModal() {
+  if (!currentUser) return;
+  const joinInput = document.getElementById('workspaceJoinInput');
+  if (joinInput) joinInput.value = '';
+  renderWorkspaceModal();
+  document.getElementById('workspaceModal').classList.remove('hidden');
+  if (window.lucide) lucide.createIcons();
+}
+
+async function switchWorkspace(workspaceId) {
+  try {
+    const res = await fetch('/api/workspace/switch', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ workspaceId })
+    });
+    if (!res.ok) {
+      const data = await res.json().catch(() => ({}));
+      showToast((data && data.error) || 'Could not switch workspace.', 'error');
+      return;
+    }
+    window.location.reload();
+  } catch (_) {
+    showToast('Connection error. Try again.', 'error');
+  }
+}
+
+async function joinWorkspace() {
+  const input = document.getElementById('workspaceJoinInput');
+  const errEl = document.getElementById('workspaceJoinError');
+  const code = input ? input.value.trim() : '';
+  if (errEl) errEl.classList.add('hidden');
+  if (!code) {
+    if (errEl) {
+      errEl.textContent = 'Enter an invite code.';
+      errEl.classList.remove('hidden');
+    }
+    return;
+  }
+  try {
+    const res = await fetch('/api/workspace/join', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ code })
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) {
+      if (errEl) {
+        errEl.textContent = (data && data.error) || 'Could not join that workspace.';
+        errEl.classList.remove('hidden');
+      }
+      return;
+    }
+    window.location.reload();
+  } catch (_) {
+    if (errEl) {
+      errEl.textContent = 'Connection error. Try again.';
+      errEl.classList.remove('hidden');
+    }
+  }
+}
+
+async function rotateInviteCode() {
+  try {
+    const res = await fetch('/api/workspace/invite', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: '{}'
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) {
+      showToast((data && data.error) || 'Could not create a new invite code.', 'error');
+      return;
+    }
+    currentUser = data;
+    renderWorkspaceModal();
+    showToast('New invite code created');
+  } catch (_) {
+    showToast('Connection error. Try again.', 'error');
+  }
+}
+
+function copyInviteCode() {
+  const code = currentUser && currentUser.inviteCode;
+  if (!code) return;
+  if (navigator.clipboard && navigator.clipboard.writeText) {
+    navigator.clipboard.writeText(code).then(() => showToast('Invite code copied!')).catch(() => showToast(code));
+  } else {
+    showToast(code);
+  }
+}
+
+document.getElementById('workspaceBtn').addEventListener('click', openWorkspaceModal);
+document.getElementById('workspaceJoinBtn').addEventListener('click', joinWorkspace);
+document.getElementById('rotateInviteCodeBtn').addEventListener('click', rotateInviteCode);
+document.getElementById('copyInviteCodeBtn').addEventListener('click', copyInviteCode);
+document.getElementById('workspaceList').addEventListener('click', async (e) => {
+  const btn = e.target.closest('[data-workspace-id]');
+  if (!btn) return;
+  if (!currentUser || btn.dataset.workspaceId === currentUser.workspace.id) return;
+  await switchWorkspace(btn.dataset.workspaceId);
+});
+
 document.getElementById('logoutBtn').addEventListener('click', async () => {
   await fetch('/api/logout', { method: 'POST' }).catch(() => {});
+  closeAllModals();
   currentUser = null;
   stateMeta = {};
   state = getEmptyState();
@@ -2451,10 +2751,12 @@ document.getElementById('logoutBtn').addEventListener('click', async () => {
   renderAll();
   document.getElementById('userRoleBadge').classList.add('hidden');
   document.getElementById('logoutBtn').classList.add('hidden');
+  document.getElementById('workspaceBtn').classList.add('hidden');
   document.getElementById('loginPassInput').value = '';
-  document.getElementById('loginModal').classList.remove('hidden');
+  showLoginModal();
 });
 
 window.addEventListener('DOMContentLoaded', () => {
+  loadAuthConfig();
   initAppWithBackendCheck();
 });

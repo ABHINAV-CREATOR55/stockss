@@ -9,6 +9,7 @@ const PORT = process.env.PORT || 3000;
 const NODE_ENV = process.env.NODE_ENV || 'development';
 const IS_PROD = NODE_ENV === 'production';
 const COOKIE_NAME = 'stockflow_session';
+const OAUTH_STATE_COOKIE = 'stockflow_oauth_state';
 
 // ---------------------------------------------------------------------------
 // Configuration
@@ -20,7 +21,18 @@ const PASSWORD_MIN_LENGTH = clampNumber(process.env.PASSWORD_MIN_LENGTH, 8, 128,
 const LOGIN_WINDOW_MS = 15 * 60 * 1000;
 const LOGIN_MAX_PER_ACCOUNT = clampNumber(process.env.LOGIN_MAX_PER_ACCOUNT, 3, 100, 8);
 const LOGIN_MAX_PER_IP = clampNumber(process.env.LOGIN_MAX_PER_IP, 5, 500, 30);
+const REGISTER_WINDOW_MS = 60 * 60 * 1000;
+const REGISTER_MAX_PER_IP = clampNumber(process.env.REGISTER_MAX_PER_IP, 1, 200, 10);
 const JSON_LIMIT = process.env.JSON_LIMIT || '1mb';
+
+const GOOGLE_CLIENT_ID = process.env.GOOGLE_CLIENT_ID || '';
+const GOOGLE_CLIENT_SECRET = process.env.GOOGLE_CLIENT_SECRET || '';
+const GOOGLE_REDIRECT_URI = process.env.GOOGLE_REDIRECT_URI || '';
+const GOOGLE_ENABLED = Boolean(GOOGLE_CLIENT_ID && GOOGLE_CLIENT_SECRET && GOOGLE_REDIRECT_URI);
+// Overridable for local tests with a mock OAuth provider.
+const GOOGLE_AUTH_URL = process.env.GOOGLE_AUTH_URL || 'https://accounts.google.com/o/oauth2/v2/auth';
+const GOOGLE_TOKEN_URL = process.env.GOOGLE_TOKEN_URL || 'https://oauth2.googleapis.com/token';
+const GOOGLE_USERINFO_URL = process.env.GOOGLE_USERINFO_URL || 'https://openidconnect.googleapis.com/v1/userinfo';
 
 const SESSION_SECRET = process.env.SESSION_SECRET || (IS_PROD ? '' : crypto.randomBytes(32).toString('hex'));
 if (!SESSION_SECRET) {
@@ -38,23 +50,27 @@ function clampNumber(value, min, max, fallback) {
   return Math.min(max, Math.max(min, Math.trunc(n)));
 }
 
-// Users are configured through environment variables. There are deliberately
-// no hard-coded default passwords.
-const USERS = [
+// Bootstrap owner/CA accounts. They are seeded into the database and share the
+// original "main" workspace, preserving all existing data.
+const BOOTSTRAP_USERS = [
   {
+    id: 'usr-owner',
     username: process.env.OWNER_USERNAME || 'owner',
     password: process.env.OWNER_PASSWORD || '',
-    role: 'Owner'
+    role: 'Owner',
+    name: 'Owner'
   },
   {
+    id: 'usr-ca',
     username: process.env.CA_USERNAME || 'ca',
     password: process.env.CA_PASSWORD || '',
-    role: 'CA'
+    role: 'CA',
+    name: 'CA'
   }
 ];
 
 function validateConfiguration() {
-  for (const user of USERS) {
+  for (const user of BOOTSTRAP_USERS) {
     if (!user.password) {
       if (IS_PROD) {
         console.error(`FATAL: ${user.role} password is not set (OWNER_PASSWORD / CA_PASSWORD).`);
@@ -76,8 +92,27 @@ function validateConfiguration() {
     console.error('FATAL: DATABASE_URL must be set in production.');
     process.exit(1);
   }
+  const googleParts = [GOOGLE_CLIENT_ID, GOOGLE_CLIENT_SECRET, GOOGLE_REDIRECT_URI].filter(Boolean).length;
+  if (googleParts > 0 && googleParts < 3) {
+    console.warn('Google sign-in is disabled: set GOOGLE_CLIENT_ID, GOOGLE_CLIENT_SECRET and GOOGLE_REDIRECT_URI together.');
+  }
 }
 validateConfiguration();
+
+const EMPTY_STATE = {
+  currency: 'INR',
+  businessName: 'StockFlow Store',
+  items: [],
+  recipes: {},
+  productionRuns: [],
+  salesOrders: [],
+  expenses: [],
+  ads: [],
+  research: [],
+  activity: []
+};
+
+let dummyPasswordHash = null;
 
 // ---------------------------------------------------------------------------
 // Database
@@ -113,32 +148,121 @@ async function initDb() {
   `);
   await pool.query(`ALTER TABLE app_state ADD COLUMN IF NOT EXISTS meta JSONB;`);
   await pool.query(`
-    CREATE TABLE IF NOT EXISTS sessions (
-      jti TEXT PRIMARY KEY,
-      username TEXT NOT NULL,
+    CREATE TABLE IF NOT EXISTS users (
+      id TEXT PRIMARY KEY,
+      email TEXT UNIQUE,
+      username TEXT UNIQUE,
+      name TEXT NOT NULL DEFAULT '',
+      password_hash TEXT,
+      google_id TEXT UNIQUE,
+      auth_version TEXT NOT NULL,
+      last_workspace_id TEXT,
+      created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+    );
+  `);
+  await pool.query(`
+    CREATE TABLE IF NOT EXISTS workspaces (
+      id TEXT PRIMARY KEY,
+      name TEXT NOT NULL,
+      invite_code TEXT UNIQUE NOT NULL,
+      created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+    );
+  `);
+  await pool.query(`
+    CREATE TABLE IF NOT EXISTS memberships (
+      user_id TEXT NOT NULL,
+      workspace_id TEXT NOT NULL,
       role TEXT NOT NULL,
+      created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+      PRIMARY KEY (user_id, workspace_id)
+    );
+  `);
+  await pool.query(`
+    CREATE TABLE IF NOT EXISTS auth_sessions (
+      jti TEXT PRIMARY KEY,
+      user_id TEXT NOT NULL,
+      workspace_id TEXT NOT NULL,
       created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
       expires_at TIMESTAMPTZ NOT NULL,
       revoked_at TIMESTAMPTZ
     );
   `);
-  await pool.query(`CREATE INDEX IF NOT EXISTS idx_sessions_expires ON sessions (expires_at);`);
-  await pool.query(`CREATE INDEX IF NOT EXISTS idx_sessions_username ON sessions (username);`);
+  await pool.query(`CREATE INDEX IF NOT EXISTS idx_auth_sessions_expires ON auth_sessions (expires_at);`);
+  await pool.query(`CREATE INDEX IF NOT EXISTS idx_auth_sessions_user ON auth_sessions (user_id);`);
+  dummyPasswordHash = await hashPassword(crypto.randomBytes(16).toString('hex'));
+  await ensureDefaultWorkspaceAndUsers();
   await cleanupSessions();
+}
+
+async function ensureDefaultWorkspaceAndUsers() {
+  const existing = await pool.query('SELECT id, invite_code FROM workspaces WHERE id = $1;', ['main']);
+  if (existing.rows.length === 0) {
+    await pool.query(
+      'INSERT INTO workspaces (id, name, invite_code) VALUES ($1, $2, $3);',
+      ['main', 'Default workspace', generateInviteCode()]
+    );
+  } else if (!existing.rows[0].invite_code) {
+    await pool.query('UPDATE workspaces SET invite_code = $1 WHERE id = $2;', [generateInviteCode(), 'main']);
+  }
+
+  for (const bootstrap of BOOTSTRAP_USERS) {
+    const found = await pool.query('SELECT id, password_hash FROM users WHERE id = $1;', [bootstrap.id]);
+    const row = found.rows[0];
+    if (!row) {
+      const hash = await hashPassword(bootstrap.password);
+      await pool.query(
+        `INSERT INTO users (id, username, name, password_hash, auth_version, last_workspace_id)
+         VALUES ($1, $2, $3, $4, $5, $6);`,
+        [bootstrap.id, bootstrap.username, bootstrap.name, hash, crypto.randomBytes(32).toString('hex'), 'main']
+      );
+    } else {
+      const matches = row.password_hash ? await verifyPassword(bootstrap.password, row.password_hash) : false;
+      if (!matches) {
+        const hash = await hashPassword(bootstrap.password);
+        await pool.query(
+          `UPDATE users SET username = $1, name = $2, password_hash = $3, auth_version = $4, last_workspace_id = 'main'
+           WHERE id = $5;`,
+          [bootstrap.username, bootstrap.name, hash, crypto.randomBytes(32).toString('hex'), bootstrap.id]
+        );
+      } else {
+        // Keep the configured names in sync without invalidating sessions.
+        await pool.query(
+          `UPDATE users SET username = $1, name = $2, last_workspace_id = 'main' WHERE id = $3;`,
+          [bootstrap.username, bootstrap.name, bootstrap.id]
+        );
+      }
+    }
+
+    const membership = await pool.query(
+      'SELECT role FROM memberships WHERE user_id = $1 AND workspace_id = $2;',
+      [bootstrap.id, 'main']
+    );
+    if (membership.rows.length === 0) {
+      await pool.query(
+        'INSERT INTO memberships (user_id, workspace_id, role) VALUES ($1, $2, $3);',
+        [bootstrap.id, 'main', bootstrap.role]
+      );
+    } else if (membership.rows[0].role !== bootstrap.role) {
+      await pool.query(
+        'UPDATE memberships SET role = $1 WHERE user_id = $2 AND workspace_id = $3;',
+        [bootstrap.role, bootstrap.id, 'main']
+      );
+    }
+  }
 }
 
 async function cleanupSessions() {
   try {
-    await pool.query(`DELETE FROM sessions WHERE expires_at < NOW();`);
+    await pool.query(`DELETE FROM auth_sessions WHERE expires_at < NOW();`);
     const revokedCutoff = new Date(Date.now() - 24 * 60 * 60 * 1000);
-    await pool.query(`DELETE FROM sessions WHERE revoked_at IS NOT NULL AND revoked_at < $1;`, [revokedCutoff]);
+    await pool.query(`DELETE FROM auth_sessions WHERE revoked_at IS NOT NULL AND revoked_at < $1;`, [revokedCutoff]);
   } catch (err) {
     console.error('Session cleanup failed:', err.message);
   }
 }
 
 // ---------------------------------------------------------------------------
-// Password and token helpers
+// Password, user, and token helpers
 // ---------------------------------------------------------------------------
 
 function safeStringEquals(a, b) {
@@ -147,22 +271,180 @@ function safeStringEquals(a, b) {
   return crypto.timingSafeEqual(left, right);
 }
 
-function findUser(username) {
-  const candidate = String(username ?? '').trim();
-  return USERS.find((user) => safeStringEquals(user.username, candidate)) || null;
+function generateInviteCode() {
+  return crypto.randomBytes(9).toString('base64url');
+}
+
+function scryptAsync(password, salt, keylen, options) {
+  return new Promise((resolve, reject) => {
+    crypto.scrypt(password, salt, keylen, options, (err, key) => (err ? reject(err) : resolve(key)));
+  });
+}
+
+async function hashPassword(password) {
+  const salt = crypto.randomBytes(16);
+  const derived = await scryptAsync(String(password), salt, 64, { N: 16384, r: 8, p: 1, maxmem: 128 * 1024 * 1024 });
+  return `scrypt$16384$8$1$${salt.toString('base64url')}$${derived.toString('base64url')}`;
+}
+
+async function verifyPassword(password, stored) {
+  try {
+    const parts = String(stored || '').split('$');
+    if (parts.length !== 6 || parts[0] !== 'scrypt') return false;
+    const N = Number(parts[1]);
+    const r = Number(parts[2]);
+    const p = Number(parts[3]);
+    if (!Number.isFinite(N) || !Number.isFinite(r) || !Number.isFinite(p)) return false;
+    if (N < 1024 || N > 1048576 || r < 1 || r > 32 || p < 1 || p > 16) return false;
+    const salt = Buffer.from(parts[4], 'base64url');
+    const expected = Buffer.from(parts[5], 'base64url');
+    if (salt.length === 0 || expected.length === 0) return false;
+    const derived = await scryptAsync(String(password), salt, expected.length, { N, r, p, maxmem: 256 * 1024 * 1024 });
+    return derived.length === expected.length && crypto.timingSafeEqual(derived, expected);
+  } catch (_) {
+    return false;
+  }
+}
+
+function displayLabel(user) {
+  return user.username || user.name || user.email || 'User';
+}
+
+class AccountError extends Error {
+  constructor(code) {
+    super(code);
+    this.code = code;
+  }
+}
+
+async function withTransaction(work) {
+  const client = await pool.connect();
+  try {
+    await client.query('BEGIN');
+    const result = await work(client);
+    await client.query('COMMIT');
+    return result;
+  } catch (err) {
+    try { await client.query('ROLLBACK'); } catch (_) {}
+    throw err;
+  } finally {
+    client.release();
+  }
+}
+
+async function findUserById(id) {
+  const result = await pool.query('SELECT * FROM users WHERE id = $1;', [id]);
+  return result.rows[0] || null;
+}
+
+async function findUserByLogin(identifier) {
+  const value = String(identifier ?? '').trim();
+  if (!value) return null;
+  const result = await pool.query(
+    `SELECT * FROM users
+     WHERE lower(email) = lower($1) OR username = $1
+     ORDER BY CASE WHEN lower(email) = lower($1) THEN 0 ELSE 1 END
+     LIMIT 1;`,
+    [value]
+  );
+  return result.rows[0] || null;
+}
+
+async function getMemberships(userId) {
+  const result = await pool.query(
+    `SELECT w.id, w.name, m.role
+     FROM memberships m
+     JOIN workspaces w ON w.id = m.workspace_id
+     WHERE m.user_id = $1
+     ORDER BY m.created_at ASC;`,
+    [userId]
+  );
+  return result.rows;
+}
+
+async function chooseWorkspace(user) {
+  if (user.last_workspace_id) {
+    const membership = await pool.query(
+      'SELECT role FROM memberships WHERE user_id = $1 AND workspace_id = $2;',
+      [user.id, user.last_workspace_id]
+    );
+    if (membership.rows[0]) return { workspaceId: user.last_workspace_id, role: membership.rows[0].role };
+  }
+  const first = await pool.query(
+    'SELECT workspace_id, role FROM memberships WHERE user_id = $1 ORDER BY created_at ASC LIMIT 1;',
+    [user.id]
+  );
+  return first.rows[0] ? { workspaceId: first.rows[0].workspace_id, role: first.rows[0].role } : null;
+}
+
+async function buildMe(userId, workspaceId, role) {
+  const user = await findUserById(userId);
+  if (!user) return null;
+  const workspaceResult = await pool.query('SELECT id, name, invite_code FROM workspaces WHERE id = $1;', [workspaceId]);
+  const workspace = workspaceResult.rows[0];
+  if (!workspace) return null;
+  const workspaces = await getMemberships(userId);
+  return {
+    authenticated: true,
+    id: user.id,
+    username: displayLabel(user),
+    name: user.name,
+    email: user.email,
+    role,
+    workspace: { id: workspace.id, name: workspace.name },
+    workspaces: workspaces.map((entry) => ({ id: entry.id, name: entry.name, role: entry.role })),
+    inviteCode: role === 'Owner' ? workspace.invite_code : undefined,
+    googleEnabled: GOOGLE_ENABLED,
+    googleLinked: Boolean(user.google_id),
+    hasPassword: Boolean(user.password_hash)
+  };
+}
+
+async function createAccount({ email, name, passwordHash, googleId, inviteCode }) {
+  const normalizedEmail = String(email ?? '').trim().toLowerCase();
+  const displayName = String(name ?? '').trim().slice(0, 120) || normalizedEmail.split('@')[0] || 'User';
+  return withTransaction(async (client) => {
+    const existing = await client.query('SELECT id FROM users WHERE lower(email) = lower($1) LIMIT 1;', [normalizedEmail]);
+    if (existing.rows.length > 0) throw new AccountError('EMAIL_EXISTS');
+
+    let workspaceId;
+    let role;
+    if (inviteCode) {
+      const workspace = await client.query('SELECT id FROM workspaces WHERE invite_code = $1;', [String(inviteCode)]);
+      if (workspace.rows.length === 0) throw new AccountError('INVALID_INVITE');
+      workspaceId = workspace.rows[0].id;
+      role = 'CA';
+    } else {
+      workspaceId = 'ws-' + crypto.randomUUID();
+      role = 'Owner';
+      await client.query(
+        'INSERT INTO workspaces (id, name, invite_code) VALUES ($1, $2, $3);',
+        [workspaceId, `${displayName}'s workspace`, generateInviteCode()]
+      );
+      await client.query(
+        'INSERT INTO app_state (id, data, meta) VALUES ($1, $2::jsonb, $3::jsonb);',
+        [workspaceId, JSON.stringify(EMPTY_STATE), '{}']
+      );
+    }
+
+    const userId = 'usr-' + crypto.randomUUID();
+    await client.query(
+      `INSERT INTO users (id, email, username, name, password_hash, google_id, auth_version, last_workspace_id)
+       VALUES ($1, $2, NULL, $3, $4, $5, $6, $7);`,
+      [userId, normalizedEmail, displayName, passwordHash || null, googleId || null, crypto.randomBytes(32).toString('hex'), workspaceId]
+    );
+    await client.query(
+      'INSERT INTO memberships (user_id, workspace_id, role) VALUES ($1, $2, $3);',
+      [userId, workspaceId, role]
+    );
+    return { userId, workspaceId, role };
+  });
 }
 
 function signToken(payloadObject) {
   const payload = Buffer.from(JSON.stringify(payloadObject)).toString('base64url');
   const signature = crypto.createHmac('sha256', SESSION_SECRET).update(payload).digest('base64url');
   return `${payload}.${signature}`;
-}
-
-// Derived from the configured password and a server secret. Stored in the
-// signed token so changing OWNER_PASSWORD / CA_PASSWORD and restarting the app
-// invalidates sessions issued under the old password.
-function passwordVersion(user) {
-  return crypto.createHmac('sha256', SESSION_SECRET).update(String(user.password)).digest('hex').slice(0, 32);
 }
 
 function verifyToken(token) {
@@ -181,9 +463,9 @@ function verifyToken(token) {
   try {
     const data = JSON.parse(Buffer.from(payload, 'base64url').toString('utf8'));
     if (!data || typeof data !== 'object') return null;
-    if (typeof data.username !== 'string' || typeof data.role !== 'string') return null;
+    if (typeof data.uid !== 'string' || !data.uid) return null;
     if (typeof data.jti !== 'string' || !data.jti) return null;
-    if (typeof data.pwv !== 'string' || !data.pwv) return null;
+    if (typeof data.av !== 'string' || !data.av) return null;
     if (!Number.isFinite(data.exp) || data.exp <= Date.now()) return null;
     return data;
   } catch (_) {
@@ -222,20 +504,26 @@ function cookieHeader(value, maxAgeSeconds) {
   return attributes.join('; ');
 }
 
-async function createSession(user) {
+function oauthStateCookie(value, maxAgeSeconds) {
+  const attributes = [
+    `${OAUTH_STATE_COOKIE}=${encodeURIComponent(value)}`,
+    'HttpOnly',
+    'Path=/api/auth/google',
+    `Max-Age=${maxAgeSeconds}`,
+    'SameSite=Lax'
+  ];
+  if (IS_PROD) attributes.push('Secure');
+  return attributes.join('; ');
+}
+
+async function createSession(user, workspaceId) {
   const jti = crypto.randomUUID();
   const expiresAt = new Date(Date.now() + SESSION_TTL_MS);
   await pool.query(
-    `INSERT INTO sessions (jti, username, role, expires_at) VALUES ($1, $2, $3, $4);`,
-    [jti, user.username, user.role, expiresAt]
+    'INSERT INTO auth_sessions (jti, user_id, workspace_id, expires_at) VALUES ($1, $2, $3, $4);',
+    [jti, user.id, workspaceId, expiresAt]
   );
-  const token = signToken({
-    username: user.username,
-    role: user.role,
-    jti,
-    pwv: passwordVersion(user),
-    exp: expiresAt.getTime()
-  });
+  const token = signToken({ uid: user.id, jti, av: user.auth_version, exp: expiresAt.getTime() });
   return { token, jti, expiresAt };
 }
 
@@ -245,28 +533,31 @@ async function readSession(req) {
   const payload = verifyToken(token);
   if (!payload) return null;
 
-  try {
-    const result = await pool.query(
-      `SELECT username, role, expires_at, revoked_at FROM sessions WHERE jti = $1;`,
+  const sessionResult = await pool.query(
+    'SELECT user_id, workspace_id, expires_at, revoked_at FROM auth_sessions WHERE jti = $1;',
+    [payload.jti]
+  );
+  const row = sessionResult.rows[0];
+  if (!row || row.revoked_at) return null;
+  if (new Date(row.expires_at).getTime() <= Date.now()) return null;
+  if (row.user_id !== payload.uid) return null;
+
+  const user = await findUserById(payload.uid);
+  if (!user || user.auth_version !== payload.av) {
+    await pool.query(
+      'UPDATE auth_sessions SET revoked_at = NOW() WHERE jti = $1 AND revoked_at IS NULL;',
       [payload.jti]
-    );
-    const row = result.rows[0];
-    if (!row) return null;
-    if (row.revoked_at) return null;
-    if (new Date(row.expires_at).getTime() <= Date.now()) return null;
-    if (row.username !== payload.username || row.role !== payload.role) return null;
-    const user = findUser(payload.username);
-    if (!user || passwordVersion(user) !== payload.pwv) {
-      await pool.query(
-        `UPDATE sessions SET revoked_at = NOW() WHERE jti = $1 AND revoked_at IS NULL;`,
-        [payload.jti]
-      ).catch(() => {});
-      return null;
-    }
-    return payload;
-  } catch (err) {
-    throw err;
+    ).catch(() => {});
+    return null;
   }
+
+  const membershipResult = await pool.query(
+    'SELECT role FROM memberships WHERE user_id = $1 AND workspace_id = $2;',
+    [payload.uid, row.workspace_id]
+  );
+  const membership = membershipResult.rows[0];
+  if (!membership) return null;
+  return { user, workspaceId: row.workspace_id, role: membership.role, jti: payload.jti };
 }
 
 async function revokeSessionFromRequest(req) {
@@ -275,7 +566,7 @@ async function revokeSessionFromRequest(req) {
   if (!payload) return;
   try {
     await pool.query(
-      `UPDATE sessions SET revoked_at = NOW() WHERE jti = $1 AND revoked_at IS NULL;`,
+      'UPDATE auth_sessions SET revoked_at = NOW() WHERE jti = $1 AND revoked_at IS NULL;',
       [payload.jti]
     );
   } catch (err) {
@@ -287,12 +578,49 @@ async function requireAuth(req, res, next) {
   try {
     const session = await readSession(req);
     if (!session) return res.status(401).json({ error: 'Unauthorized' });
-    req.user = session;
+    req.user = session.user;
+    req.workspaceId = session.workspaceId;
+    req.role = session.role;
+    req.sessionJti = session.jti;
     next();
   } catch (err) {
     console.error('Session lookup failed:', err.message);
     res.status(503).json({ error: 'Authentication service unavailable' });
   }
+}
+
+async function exchangeGoogleCode(code) {
+  const body = new URLSearchParams({
+    code,
+    client_id: GOOGLE_CLIENT_ID,
+    client_secret: GOOGLE_CLIENT_SECRET,
+    redirect_uri: GOOGLE_REDIRECT_URI,
+    grant_type: 'authorization_code'
+  });
+  const response = await fetch(GOOGLE_TOKEN_URL, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+    body,
+    signal: AbortSignal.timeout(10000)
+  });
+  if (!response.ok) throw new Error('Google token exchange failed');
+  const data = await response.json();
+  if (!data || typeof data.access_token !== 'string') throw new Error('Google token response was empty');
+  return data.access_token;
+}
+
+async function fetchGoogleProfile(accessToken) {
+  const response = await fetch(GOOGLE_USERINFO_URL, {
+    headers: { Authorization: `Bearer ${accessToken}` },
+    signal: AbortSignal.timeout(10000)
+  });
+  if (!response.ok) throw new Error('Google userinfo failed');
+  const profile = await response.json();
+  if (!profile || typeof profile.sub !== 'string' || typeof profile.email !== 'string') {
+    throw new Error('Google profile was incomplete');
+  }
+  if (profile.email_verified !== true) throw new Error('Google email is not verified');
+  return profile;
 }
 
 // ---------------------------------------------------------------------------
@@ -390,10 +718,36 @@ function retryAfterSeconds(entries) {
   return Math.max(1, seconds);
 }
 
+const registrationAttempts = new Map();
+
+function getRegistrationAttempt(ip) {
+  const key = `register:${ip}`;
+  const entry = registrationAttempts.get(key);
+  if (!entry) return null;
+  if (entry.resetAt <= Date.now()) {
+    registrationAttempts.delete(key);
+    return null;
+  }
+  return entry;
+}
+
+function recordRegistrationAttempt(ip) {
+  const key = `register:${ip}`;
+  const now = Date.now();
+  const entry = getRegistrationAttempt(ip) || { count: 0, resetAt: now + REGISTER_WINDOW_MS };
+  entry.count += 1;
+  entry.resetAt = now + REGISTER_WINDOW_MS;
+  registrationAttempts.set(key, entry);
+  return entry;
+}
+
 setInterval(() => {
   const now = Date.now();
   for (const [key, entry] of loginAttempts) {
     if (entry.resetAt <= now) loginAttempts.delete(key);
+  }
+  for (const [key, entry] of registrationAttempts) {
+    if (entry.resetAt <= now) registrationAttempts.delete(key);
   }
 }, 5 * 60 * 1000).unref();
 
@@ -794,11 +1148,17 @@ app.get('/healthz', (req, res) => {
   res.json({ ok: true });
 });
 
+app.get('/api/auth/config', (req, res) => {
+  res.json({ googleEnabled: GOOGLE_ENABLED });
+});
+
 app.get('/api/me', async (req, res) => {
   try {
     const session = await readSession(req);
     if (!session) return res.status(401).json({ authenticated: false });
-    res.json({ authenticated: true, username: session.username, role: session.role });
+    const me = await buildMe(session.user.id, session.workspaceId, session.role);
+    if (!me) return res.status(401).json({ authenticated: false });
+    res.json(me);
   } catch (err) {
     console.error('Session lookup failed:', err.message);
     res.status(503).json({ error: 'Authentication service unavailable' });
@@ -807,10 +1167,10 @@ app.get('/api/me', async (req, res) => {
 
 app.post('/api/login', async (req, res) => {
   const body = isPlainObject(req.body) ? req.body : {};
-  const username = String(body.username ?? '').trim().slice(0, 100);
+  const identifier = String(body.identifier ?? body.username ?? body.email ?? '').trim().slice(0, 254);
   const password = String(body.password ?? '').slice(0, 1024);
   const ip = req.ip || 'unknown';
-  const accountKey = attemptKey('account', ip, username);
+  const accountKey = attemptKey('account', ip, identifier);
   const ipKey = attemptKey('ip', ip, '');
 
   const accountEntry = getAttempt(accountKey);
@@ -822,23 +1182,79 @@ app.post('/api/login', async (req, res) => {
     return res.status(429).json({ error: 'Too many login attempts. Try again later.' });
   }
 
-  const user = findUser(username);
-  const valid = Boolean(user) && safeStringEquals(user.password, password);
-  if (!valid) {
-    registerFailure(accountKey);
-    registerFailure(ipKey);
-    return res.status(401).json({ error: 'Invalid username or password' });
+  try {
+    const user = await findUserByLogin(identifier);
+    const storedHash = user && user.password_hash ? user.password_hash : dummyPasswordHash;
+    const passwordOk = storedHash ? await verifyPassword(password, storedHash) : false;
+    const valid = Boolean(user && user.password_hash && passwordOk);
+    if (!valid) {
+      registerFailure(accountKey);
+      registerFailure(ipKey);
+      return res.status(401).json({ error: 'Invalid email/username or password' });
+    }
+
+    loginAttempts.delete(accountKey);
+    const workspace = await chooseWorkspace(user);
+    if (!workspace) return res.status(500).json({ error: 'No workspace found for this account' });
+
+    const { token } = await createSession(user, workspace.workspaceId);
+    await pool.query('UPDATE users SET last_workspace_id = $1 WHERE id = $2;', [workspace.workspaceId, user.id]);
+    const me = await buildMe(user.id, workspace.workspaceId, workspace.role);
+    res.setHeader('Set-Cookie', cookieHeader(token, Math.floor(SESSION_TTL_MS / 1000)));
+    res.json(me);
+  } catch (err) {
+    console.error('Login failed:', err);
+    res.status(503).json({ error: 'Unable to sign in right now. Try again.' });
+  }
+});
+
+app.post('/api/register', async (req, res) => {
+  const ip = req.ip || 'unknown';
+  const registrationEntry = getRegistrationAttempt(ip);
+  if (registrationEntry && registrationEntry.count >= REGISTER_MAX_PER_IP) {
+    res.setHeader('Retry-After', String(retryAfterSeconds([registrationEntry])));
+    return res.status(429).json({ error: 'Too many account creations from this address. Try again later.' });
+  }
+  recordRegistrationAttempt(ip);
+
+  const body = isPlainObject(req.body) ? req.body : {};
+  const name = String(body.name ?? '').trim().slice(0, 120);
+  const email = String(body.email ?? '').trim().toLowerCase().slice(0, 254);
+  const password = String(body.password ?? '').slice(0, 1024);
+  const inviteCode = String(body.inviteCode ?? '').trim().slice(0, 64);
+
+  if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
+    return res.status(400).json({ error: 'Enter a valid email address.' });
+  }
+  if (password.length < PASSWORD_MIN_LENGTH) {
+    return res.status(400).json({ error: `Password must be at least ${PASSWORD_MIN_LENGTH} characters long.` });
   }
 
-  loginAttempts.delete(accountKey);
-
   try {
-    const { token } = await createSession(user);
+    const passwordHash = await hashPassword(password);
+    const account = await createAccount({
+      email,
+      name,
+      passwordHash,
+      googleId: null,
+      inviteCode: inviteCode || null
+    });
+    const user = await findUserById(account.userId);
+    const { token } = await createSession(user, account.workspaceId);
+    const me = await buildMe(account.userId, account.workspaceId, account.role);
     res.setHeader('Set-Cookie', cookieHeader(token, Math.floor(SESSION_TTL_MS / 1000)));
-    res.json({ authenticated: true, username: user.username, role: user.role });
+    res.status(201).json(me);
   } catch (err) {
-    console.error('Login session creation failed:', err.message);
-    res.status(503).json({ error: 'Unable to sign in right now. Try again.' });
+    if (err instanceof AccountError) {
+      if (err.code === 'EMAIL_EXISTS') {
+        return res.status(409).json({ error: 'An account with this email already exists. Try signing in.' });
+      }
+      if (err.code === 'INVALID_INVITE') {
+        return res.status(400).json({ error: 'That invite code is not valid.' });
+      }
+    }
+    console.error('Registration failed:', err);
+    res.status(500).json({ error: 'Could not create the account.' });
   }
 });
 
@@ -848,9 +1264,194 @@ app.post('/api/logout', async (req, res) => {
   res.json({ ok: true });
 });
 
+app.get('/api/auth/google', async (req, res) => {
+  if (!GOOGLE_ENABLED) return res.status(503).json({ error: 'Google sign-in is not configured.' });
+  const linkMode = req.query.link === '1';
+  if (linkMode) {
+    try {
+      const session = await readSession(req);
+      if (!session) return res.redirect('/?auth=login_required');
+    } catch (err) {
+      console.error('Google link session check failed:', err.message);
+      return res.redirect('/?auth=google_failed');
+    }
+  }
+  const state = crypto.randomBytes(24).toString('base64url');
+  res.setHeader('Set-Cookie', oauthStateCookie(`${linkMode ? 'link' : 'login'}:${state}`, 600));
+  try {
+    const url = new URL(GOOGLE_AUTH_URL);
+    url.searchParams.set('client_id', GOOGLE_CLIENT_ID);
+    url.searchParams.set('redirect_uri', GOOGLE_REDIRECT_URI);
+    url.searchParams.set('response_type', 'code');
+    url.searchParams.set('scope', 'openid email profile');
+    url.searchParams.set('state', state);
+    url.searchParams.set('access_type', 'online');
+    url.searchParams.set('prompt', 'select_account');
+    res.redirect(url.toString());
+  } catch (err) {
+    console.error('Could not build Google authorize URL:', err.message);
+    res.status(500).json({ error: 'Google sign-in is misconfigured.' });
+  }
+});
+
+app.get('/api/auth/google/callback', async (req, res) => {
+  const rawStateCookie = parseCookies(req)[OAUTH_STATE_COOKIE] || '';
+  const stateParts = rawStateCookie.split(':');
+  const oauthMode = stateParts.length > 1 ? stateParts[0] : 'login';
+  const stateCookie = stateParts.length > 1 ? stateParts.slice(1).join(':') : rawStateCookie;
+  const linkMode = oauthMode === 'link';
+  const state = String(req.query.state ?? '');
+  const code = String(req.query.code ?? '');
+  const oauthError = String(req.query.error ?? '');
+  const clearState = oauthStateCookie('', 0);
+
+  const fail = (codeName) => {
+    res.setHeader('Set-Cookie', clearState);
+    res.redirect(`/?auth=${encodeURIComponent(codeName)}`);
+  };
+
+  if (!GOOGLE_ENABLED) return fail('google_unavailable');
+  if (oauthError) return fail('google_cancelled');
+  if (!stateCookie || !state || !safeStringEquals(stateCookie, state)) return fail('google_state');
+  if (!code) return fail('google_failed');
+
+  try {
+    const accessToken = await exchangeGoogleCode(code);
+    const profile = await fetchGoogleProfile(accessToken);
+    const email = String(profile.email).trim().toLowerCase();
+    const googleId = String(profile.sub);
+
+    if (linkMode) {
+      const current = await readSession(req);
+      if (!current) return fail('login_required');
+      const currentUser = current.user;
+      const previousGoogle = currentUser.google_id || '';
+      if (previousGoogle && previousGoogle !== googleId) return fail('google_conflict');
+
+      const googleOwner = await pool.query('SELECT id FROM users WHERE google_id = $1;', [googleId]);
+      if (googleOwner.rows[0] && googleOwner.rows[0].id !== currentUser.id) return fail('google_conflict');
+
+      const currentEmail = currentUser.email ? String(currentUser.email).toLowerCase() : '';
+      if (currentEmail && currentEmail !== email) return fail('google_email_mismatch');
+
+      const emailOwner = await pool.query('SELECT id FROM users WHERE lower(email) = lower($1);', [email]);
+      if (emailOwner.rows[0] && emailOwner.rows[0].id !== currentUser.id) return fail('email_exists');
+
+      await pool.query(
+        'UPDATE users SET google_id = $1, email = COALESCE(email, $2) WHERE id = $3;',
+        [googleId, email, currentUser.id]
+      );
+      res.setHeader('Set-Cookie', clearState);
+      res.redirect('/?linked=google');
+      return;
+    }
+
+    let user = null;
+
+    const byGoogle = await pool.query('SELECT * FROM users WHERE google_id = $1;', [googleId]);
+    if (byGoogle.rows[0]) {
+      user = byGoogle.rows[0];
+    } else {
+      const byEmail = await pool.query('SELECT * FROM users WHERE lower(email) = lower($1);', [email]);
+      if (byEmail.rows[0]) {
+        const existing = byEmail.rows[0];
+        if (existing.google_id && existing.google_id !== googleId) return fail('google_conflict');
+        if (existing.password_hash) return fail('email_exists');
+        await pool.query(
+          `UPDATE users SET google_id = $1, name = CASE WHEN name = '' THEN $2 ELSE name END WHERE id = $3;`,
+          [googleId, String(profile.name || email.split('@')[0]).slice(0, 120), existing.id]
+        );
+        user = await findUserById(existing.id);
+      } else {
+        const name = String(profile.name || email.split('@')[0] || 'User').slice(0, 120);
+        const account = await createAccount({
+          email,
+          name,
+          passwordHash: null,
+          googleId,
+          inviteCode: null
+        });
+        user = await findUserById(account.userId);
+      }
+    }
+
+    if (!user) return fail('google_failed');
+    const workspace = await chooseWorkspace(user);
+    if (!workspace) return fail('google_failed');
+    const { token } = await createSession(user, workspace.workspaceId);
+    await pool.query('UPDATE users SET last_workspace_id = $1 WHERE id = $2;', [workspace.workspaceId, user.id]);
+    res.setHeader('Set-Cookie', [clearState, cookieHeader(token, Math.floor(SESSION_TTL_MS / 1000))]);
+    res.redirect('/');
+  } catch (err) {
+    console.error('Google sign-in failed:', err.message);
+    return fail('google_failed');
+  }
+});
+
+app.post('/api/workspace/switch', requireAuth, async (req, res) => {
+  const workspaceId = String(req.body && req.body.workspaceId ? req.body.workspaceId : '').slice(0, 120);
+  try {
+    const membership = await pool.query(
+      'SELECT role FROM memberships WHERE user_id = $1 AND workspace_id = $2;',
+      [req.user.id, workspaceId]
+    );
+    if (!membership.rows[0]) return res.status(403).json({ error: 'You do not have access to that workspace.' });
+    await pool.query('UPDATE auth_sessions SET workspace_id = $1 WHERE jti = $2;', [workspaceId, req.sessionJti]);
+    await pool.query('UPDATE users SET last_workspace_id = $1 WHERE id = $2;', [workspaceId, req.user.id]);
+    const me = await buildMe(req.user.id, workspaceId, membership.rows[0].role);
+    res.json(me);
+  } catch (err) {
+    console.error('Workspace switch failed:', err.message);
+    res.status(503).json({ error: 'Could not switch workspaces.' });
+  }
+});
+
+app.post('/api/workspace/invite', requireAuth, async (req, res) => {
+  if (req.role !== 'Owner') return res.status(403).json({ error: 'Only workspace owners can create invite codes.' });
+  try {
+    const code = generateInviteCode();
+    await pool.query('UPDATE workspaces SET invite_code = $1 WHERE id = $2;', [code, req.workspaceId]);
+    const me = await buildMe(req.user.id, req.workspaceId, req.role);
+    res.json(me);
+  } catch (err) {
+    console.error('Invite rotation failed:', err.message);
+    res.status(503).json({ error: 'Could not generate a new invite code.' });
+  }
+});
+
+app.post('/api/workspace/join', requireAuth, async (req, res) => {
+  const code = String(req.body && req.body.code ? req.body.code : '').trim().slice(0, 64);
+  if (!code) return res.status(400).json({ error: 'Enter an invite code.' });
+  try {
+    const workspaceResult = await pool.query('SELECT id, name FROM workspaces WHERE invite_code = $1;', [code]);
+    const workspace = workspaceResult.rows[0];
+    if (!workspace) return res.status(400).json({ error: 'That invite code is not valid.' });
+
+    const existing = await pool.query(
+      'SELECT role FROM memberships WHERE user_id = $1 AND workspace_id = $2;',
+      [req.user.id, workspace.id]
+    );
+    let role = existing.rows[0] ? existing.rows[0].role : null;
+    if (!role) {
+      await pool.query(
+        'INSERT INTO memberships (user_id, workspace_id, role) VALUES ($1, $2, $3);',
+        [req.user.id, workspace.id, 'CA']
+      );
+      role = 'CA';
+    }
+    await pool.query('UPDATE auth_sessions SET workspace_id = $1 WHERE jti = $2;', [workspace.id, req.sessionJti]);
+    await pool.query('UPDATE users SET last_workspace_id = $1 WHERE id = $2;', [workspace.id, req.user.id]);
+    const me = await buildMe(req.user.id, workspace.id, role);
+    res.json(me);
+  } catch (err) {
+    console.error('Workspace join failed:', err.message);
+    res.status(503).json({ error: 'Could not join the workspace.' });
+  }
+});
+
 app.get('/api/state', requireAuth, async (req, res) => {
   try {
-    const result = await pool.query('SELECT data, meta FROM app_state WHERE id = $1;', ['main']);
+    const result = await pool.query('SELECT data, meta FROM app_state WHERE id = $1;', [req.workspaceId]);
     if (result.rows.length === 0) {
       return res.json({ empty: true, data: null, meta: {} });
     }
@@ -869,18 +1470,18 @@ app.put('/api/state', requireAuth, async (req, res) => {
       return res.status(400).json({ error: 'Invalid state payload' });
     }
     const sanitized = sanitizeState(raw);
-
-    const existing = await pool.query('SELECT data, meta FROM app_state WHERE id = $1;', ['main']);
+    const existing = await pool.query('SELECT data, meta FROM app_state WHERE id = $1;', [req.workspaceId]);
     const oldRow = existing.rows[0];
     const oldData = oldRow ? oldRow.data : null;
     const oldMeta = oldRow && isPlainObject(oldRow.meta) ? oldRow.meta : {};
-    const meta = computeMeta(oldData, sanitized, oldMeta, req.user);
+    const actor = { username: displayLabel(req.user), role: req.role };
+    const meta = computeMeta(oldData, sanitized, oldMeta, actor);
 
     await pool.query(
       `INSERT INTO app_state (id, data, meta, updated_at)
        VALUES ($1, $2::jsonb, $3::jsonb, NOW())
        ON CONFLICT (id) DO UPDATE SET data = EXCLUDED.data, meta = EXCLUDED.meta, updated_at = NOW();`,
-      ['main', JSON.stringify(sanitized), JSON.stringify(meta)]
+      [req.workspaceId, JSON.stringify(sanitized), JSON.stringify(meta)]
     );
     res.json({ ok: true, meta });
   } catch (err) {
